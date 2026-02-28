@@ -1,0 +1,91 @@
+import http from "http";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import { WebSocketServer, WebSocket } from "ws";
+import { handleConnection } from "./lib/ws-handler.js";
+
+// Load .env.local
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+try {
+  const envPath = path.join(__dirname, ".env.local");
+  const envContent = fs.readFileSync(envPath, "utf-8");
+  for (const line of envContent.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1).trim();
+    if (!process.env[key]) process.env[key] = val;
+  }
+} catch {}
+
+const PORT = parseInt(process.env.PORT || "3000", 10);
+const MISTRAL_API_KEY = process.env.MISTRAL_API_KEY;
+
+if (!MISTRAL_API_KEY) {
+  console.error("MISTRAL_API_KEY env var required. Set it in .env.local or export it.");
+  process.exit(1);
+}
+
+// MIME types for static file serving
+const MIME: Record<string, string> = {
+  ".html": "text/html",
+  ".js": "application/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+};
+
+// Static file server
+const server = http.createServer((req, res) => {
+  const safePath = req.url!.split("?")[0]; // strip query string
+  let filePath = path.join(__dirname, "public", safePath === "/" ? "index.html" : safePath);
+
+  const ext = path.extname(filePath);
+  const contentType = MIME[ext] || "application/octet-stream";
+
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      // Try index.html for SPA-style routing
+      if (err.code === "ENOENT") {
+        res.writeHead(404);
+        res.end("Not found");
+      } else {
+        res.writeHead(500);
+        res.end("Server error");
+      }
+      return;
+    }
+    res.writeHead(200, { "Content-Type": contentType });
+    res.end(data);
+  });
+});
+
+// WebSocket server (noServer mode for path routing)
+const wss = new WebSocketServer({ noServer: true });
+
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url!, `http://${req.headers.host}`);
+
+  if (url.pathname === "/ws") {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit("connection", ws, req);
+    });
+  } else {
+    // Not our WebSocket — destroy
+    socket.destroy();
+  }
+});
+
+wss.on("connection", (ws: WebSocket) => {
+  handleConnection(ws, MISTRAL_API_KEY!);
+});
+
+server.listen(PORT, () => {
+  console.log(`\n  VibeVision server running at http://localhost:${PORT}\n`);
+});

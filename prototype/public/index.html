@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VibeVision</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Webcam background -->
+  <video id="webcam" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+
+  <!-- HUD overlay -->
+  <div id="hud">
+    <!-- Orchestrator bar (top) -->
+    <div id="orchestrator-bar" class="hidden"></div>
+
+    <!-- Mic indicator (top-right) -->
+    <div id="mic-indicator" class="mic-off" title="Microphone">
+      <div class="mic-dot"></div>
+      <span class="mic-label">MIC</span>
+    </div>
+
+    <!-- Transcription (bottom-center) -->
+    <div id="transcription">
+      <div id="transcription-final"></div>
+      <div id="transcription-partial"></div>
+    </div>
+
+    <!-- Agent terminal (right panel) -->
+    <div id="agent-terminal" class="hidden">
+      <div id="agent-terminal-header"></div>
+      <pre id="agent-terminal-output"></pre>
+    </div>
+
+    <!-- Agent status list (left panel) -->
+    <div id="agent-list"></div>
+
+    <!-- Error display -->
+    <div id="error-display" class="hidden"></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

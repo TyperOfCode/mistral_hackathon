@@ -1,0 +1,231 @@
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  background: #000;
+  overflow: hidden;
+  font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+  color: #fff;
+}
+
+#webcam {
+  display: none;
+}
+
+#canvas {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  object-fit: cover;
+}
+
+/* HUD overlay */
+#hud {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* Orchestrator bar */
+#orchestrator-bar {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(0, 0, 0, 0.7);
+  padding: 8px 20px;
+  border-radius: 8px;
+  font-size: 14px;
+  max-width: 600px;
+  text-align: center;
+  transition: opacity 0.5s;
+}
+
+#orchestrator-bar.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Mic indicator */
+#mic-indicator {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.5);
+  padding: 6px 12px;
+  border-radius: 20px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+.mic-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #555;
+  transition: background 0.3s;
+}
+
+#mic-indicator.mic-on .mic-dot {
+  background: #4f4;
+  box-shadow: 0 0 8px #4f4;
+}
+
+#mic-indicator.mic-off .mic-dot {
+  background: #f44;
+}
+
+/* Transcription */
+#transcription {
+  position: absolute;
+  bottom: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  text-align: center;
+  max-width: 80%;
+}
+
+#transcription-final {
+  font-size: 18px;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  margin-bottom: 4px;
+}
+
+#transcription-partial {
+  font-size: 16px;
+  color: #aaa;
+  font-style: italic;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+/* Agent terminal */
+#agent-terminal {
+  position: absolute;
+  top: 60px;
+  right: 16px;
+  width: 45%;
+  max-width: 700px;
+  bottom: 100px;
+  background: rgba(0, 0, 0, 0.75);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+#agent-terminal.hidden {
+  display: none;
+}
+
+#agent-terminal-header {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #aaa;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+#agent-terminal-output {
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-y: auto;
+  flex: 1;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #ddd;
+}
+
+/* Agent list */
+#agent-list {
+  position: absolute;
+  top: 60px;
+  left: 16px;
+  width: 250px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-card {
+  background: rgba(0, 0, 0, 0.6);
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background 0.2s;
+}
+
+.agent-card:hover {
+  background: rgba(0, 0, 0, 0.8);
+}
+
+.agent-card-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-dot.spawned { background: #ff0; }
+.status-dot.running { background: #4f4; animation: pulse 1s infinite; }
+.status-dot.completed { background: #4af; }
+.status-dot.errored { background: #f44; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.agent-card-id {
+  color: #aaa;
+  font-size: 10px;
+}
+
+.agent-card-task {
+  color: #ccc;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Error display */
+#error-display {
+  position: absolute;
+  bottom: 90px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(200, 0, 0, 0.8);
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-size: 13px;
+  max-width: 500px;
+  text-align: center;
+}
+
+#error-display.hidden {
+  display: none;
+}

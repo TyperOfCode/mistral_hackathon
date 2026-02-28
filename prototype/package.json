@@ -1,0 +1,22 @@
+{
+  "name": "vibevision-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsx --watch server.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/mistral": "^3.0.21",
+    "ai": "^6.0.105",
+    "uuid": "^13.0.0",
+    "ws": "^8.19.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/uuid": "^10.0.0",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.21.0",
+    "typescript": "^5"
+  }
+}
