@@ -1,0 +1,4 @@
+# Glasstral Vibe configuration
+# All Vibe instances spawned by Glasstral use this as VIBE_HOME
+auto_approve = true
+active_model = "devstral-2"
