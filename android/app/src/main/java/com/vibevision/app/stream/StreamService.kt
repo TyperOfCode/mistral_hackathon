@@ -55,10 +55,14 @@ class StreamService(
     private var lastUiUpdateMs = 0L
 
     fun start(serverUrl: String) {
-        if (_state.value.isStreaming) return
+        if (_state.value.isStreaming) {
+            Log.d(TAG, "start() called but already streaming, ignoring")
+            return
+        }
 
         val trimmed = serverUrl.trim()
         if (trimmed.isEmpty() || (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://"))) {
+            Log.w(TAG, "Invalid URL rejected: $trimmed")
             _state.update { it.copy(error = "Invalid URL: must start with ws:// or wss://") }
             return
         }
@@ -66,34 +70,37 @@ class StreamService(
         val request = try {
             Request.Builder().url(trimmed).build()
         } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Malformed URL rejected: $trimmed", e)
             _state.update { it.copy(error = "Malformed URL: ${e.message}") }
             return
         }
 
+        Log.i(TAG, "Connecting to $trimmed")
         _state.update { StreamState(isStreaming = true) }
         localFrameCount = 0L
         lastUiUpdateMs = 0L
 
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                Log.i(TAG, "WebSocket connected, sending sender handshake")
                 webSocket.send("{\"role\":\"sender\"}")
                 startCapture()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                _state.update { it.copy(
-                    isStreaming = false,
-                    error = "WebSocket error: ${t.message}"
-                ) }
+                Log.e(TAG, "WebSocket failure, cleaning up", t)
+                cleanup(error = "WebSocket error: ${t.message}")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                _state.update { it.copy(isStreaming = false) }
+                Log.i(TAG, "WebSocket closed (code=$code, reason=$reason), cleaning up")
+                cleanup()
             }
         })
     }
 
     private fun startCapture() {
+        Log.i(TAG, "Starting camera capture session")
         streamJob = scope.launch {
             try {
                 val session = Wearables.startStreamSession(
@@ -102,12 +109,15 @@ class StreamService(
                     StreamConfiguration(VideoQuality.MEDIUM, 24)
                 )
                 streamSession = session
+                Log.i(TAG, "Camera stream session started")
 
                 // Monitor session state as child coroutine — auto-cancelled with streamJob
                 launch {
                     session.state.collect { sessionState ->
+                        Log.d(TAG, "Stream session state: $sessionState")
                         if (sessionState == StreamSessionState.STOPPED) {
                             if (_state.value.isStreaming) {
+                                Log.i(TAG, "Stream session stopped externally")
                                 _state.update { it.copy(isStreaming = false) }
                             }
                         }
@@ -132,7 +142,10 @@ class StreamService(
 
                         // Skip encoding when WebSocket write queue is backed up
                         val ws = webSocket ?: continue
-                        if (ws.queueSize() > MAX_WS_QUEUE) continue
+                        if (ws.queueSize() > MAX_WS_QUEUE) {
+                            Log.d(TAG, "Skipping frame: WS queue backed up (${ws.queueSize()} bytes)")
+                            continue
+                        }
 
                         val jpeg = convertFrameToJpeg(frame)
 
@@ -142,6 +155,7 @@ class StreamService(
                             val now = System.currentTimeMillis()
                             if (now - lastUiUpdateMs > 500) {
                                 lastUiUpdateMs = now
+                                Log.d(TAG, "Frames sent: $localFrameCount")
                                 _state.update { it.copy(frameCount = localFrameCount) }
                             }
                         }
@@ -150,6 +164,7 @@ class StreamService(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Log.e(TAG, "Capture error", e)
                 _state.update { it.copy(
                     isStreaming = false,
                     error = "Capture error: ${e.message}"
@@ -160,7 +175,11 @@ class StreamService(
 
     private fun convertFrameToJpeg(frame: VideoFrame): ByteString? {
         if (frame.width <= 0 || frame.height <= 0) {
-            Log.w(TAG, "Invalid frame dimensions: ${frame.width}x${frame.height}")
+            Log.w(TAG, "Skipping frame: invalid dimensions ${frame.width}x${frame.height}")
+            return null
+        }
+        if (!frame.buffer.hasRemaining()) {
+            Log.w(TAG, "Skipping frame: empty buffer")
             return null
         }
         return try {
@@ -216,14 +235,21 @@ class StreamService(
         }
     }
 
-    fun stop() {
-        _state.update { it.copy(isStreaming = false) }
+    private fun cleanup(error: String? = null) {
+        Log.i(TAG, "cleanup() called${error?.let { ", error=$it" } ?: ""}")
+        // Cancel coroutine job first to stop frame pipeline before nulling resources
         streamJob?.cancel()
         streamJob = null
         runCatching { streamSession?.close() }
         streamSession = null
-        runCatching { webSocket?.close(1000, "User stopped streaming") }
+        runCatching { webSocket?.close(1000, "Streaming stopped") }
         webSocket = null
+        _state.update { it.copy(isStreaming = false, error = error) }
+    }
+
+    fun stop() {
+        Log.i(TAG, "stop() called by user")
+        cleanup()
     }
 
     companion object {

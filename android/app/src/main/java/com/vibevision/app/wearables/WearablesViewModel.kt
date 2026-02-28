@@ -12,7 +12,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import android.util.Log
 import kotlinx.coroutines.launch
+
+private const val TAG = "WearablesVM"
 
 data class WearablesState(
     val isScanning: Boolean = false,
@@ -29,11 +32,14 @@ class WearablesViewModel : ViewModel() {
     val state: StateFlow<WearablesState> = _state.asStateFlow()
 
     fun startMonitoring() {
+        Log.i(TAG, "Starting device monitoring")
+
         // Track active device via AutoDeviceSelector
         viewModelScope.launch {
             try {
                 _state.update { it.copy(isScanning = true) }
                 deviceSelector.activeDevice(Wearables.devices).collect { device ->
+                    Log.i(TAG, "Device update: ${device ?: "none"}")
                     _state.update { it.copy(
                         isScanning = false,
                         activeDevice = device,
@@ -43,6 +49,7 @@ class WearablesViewModel : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Log.e(TAG, "Device discovery failed", e)
                 _state.update { it.copy(
                     isScanning = false,
                     error = "Device discovery failed: ${e.message}"
@@ -54,6 +61,7 @@ class WearablesViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 Wearables.registrationState.collect { regState ->
+                    Log.d(TAG, "Registration state: $regState")
                     _state.update { it.copy(registrationState = regState) }
                 }
             } catch (e: CancellationException) {

@@ -58,23 +58,46 @@
     let pendingFrame = null;
     let displayedBlobUrl = null;
     let rafScheduled = false;
+    let frameCount = 0;
+    let reconnectDelay = 1000;
+
+    // Allow WS URL override via query param: ?ws=ws://192.168.1.50:8080
+    const params = new URLSearchParams(location.search);
+    const wsUrl = params.get("ws") || `ws://${location.hostname || "localhost"}:8080`;
+
+    console.log("[viewer] WebSocket URL:", wsUrl);
 
     function connect() {
-      const wsUrl = `ws://${location.hostname || "localhost"}:8080`;
       statusEl.textContent = "CONNECTING...";
       statusEl.className = "connecting";
+      console.log("[viewer] Connecting to", wsUrl);
 
       const ws = new WebSocket(wsUrl);
+
+      ws.binaryType = "arraybuffer";
 
       ws.onopen = () => {
         ws.send(JSON.stringify({ role: "viewer" }));
         statusEl.textContent = "CONNECTED";
         statusEl.className = "connected";
+        reconnectDelay = 1000;
+        console.log("[viewer] Connected, sent viewer handshake");
       };
 
       ws.onmessage = (event) => {
+        // Guard: only process binary frames, skip text messages
+        if (typeof event.data === "string") {
+          console.log("[viewer] Received text message:", event.data);
+          return;
+        }
+
         if (pendingFrame) URL.revokeObjectURL(pendingFrame);
         pendingFrame = URL.createObjectURL(new Blob([event.data], { type: "image/jpeg" }));
+        frameCount++;
+
+        if (frameCount % 100 === 0) {
+          console.log("[viewer] Frames received:", frameCount);
+        }
 
         if (!rafScheduled) {
           rafScheduled = true;
@@ -93,12 +116,15 @@
       };
 
       ws.onclose = () => {
+        console.log(`[viewer] Disconnected, reconnecting in ${reconnectDelay}ms`);
         statusEl.textContent = "DISCONNECTED — reconnecting...";
         statusEl.className = "disconnected";
-        setTimeout(connect, 2000);
+        setTimeout(connect, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, 10000);
       };
 
-      ws.onerror = () => {
+      ws.onerror = (err) => {
+        console.error("[viewer] WebSocket error", err);
         ws.close();
       };
     }

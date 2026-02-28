@@ -15,7 +15,6 @@ import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.vibevision.app.stream.StreamViewModel
-import com.vibevision.app.stream.StreamViewModelFactory
 import com.vibevision.app.ui.screens.HomeScreen
 import com.vibevision.app.ui.theme.VibeVisionTheme
 import com.vibevision.app.wearables.WearablesViewModel
@@ -32,13 +31,9 @@ class MainActivity : ComponentActivity() {
 
     private val wearablePermissionLauncher = registerForActivityResult(
         Wearables.RequestPermissionContract()
-    ) { result ->
-        val status = result.getOrDefault(PermissionStatus.Denied)
-        if (status == PermissionStatus.Granted) {
-            showApp()
-        } else {
-            showApp() // Show anyway, streaming will fail with error
-        }
+    ) { _ ->
+        // Show app regardless — streaming will fail with a clear error if permission denied
+        showApp()
     }
 
     private val wearablesViewModel: WearablesViewModel by viewModels()
@@ -77,12 +72,9 @@ class MainActivity : ComponentActivity() {
     private fun showApp() {
         setContent {
             VibeVisionTheme {
-                val streamViewModel: StreamViewModel = viewModel(
-                    factory = StreamViewModelFactory(
-                        application,
-                        wearablesViewModel.deviceSelector
-                    )
-                )
+                val streamViewModel: StreamViewModel = viewModel {
+                    StreamViewModel(application, wearablesViewModel.deviceSelector)
+                }
                 val wearablesState by wearablesViewModel.state.collectAsState()
                 val streamState by streamViewModel.state.collectAsState()
 
