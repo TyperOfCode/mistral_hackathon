@@ -130,10 +130,14 @@ class StreamService(
                     for (frame in frameChannel) {
                         if (!_state.value.isStreaming) continue
 
+                        // Skip encoding when WebSocket write queue is backed up
+                        val ws = webSocket ?: continue
+                        if (ws.queueSize() > MAX_WS_QUEUE) continue
+
                         val jpeg = convertFrameToJpeg(frame)
 
                         if (jpeg != null) {
-                            webSocket?.send(jpeg)
+                            ws.send(jpeg)
                             localFrameCount++
                             val now = System.currentTimeMillis()
                             if (now - lastUiUpdateMs > 500) {
@@ -181,9 +185,24 @@ class StreamService(
             val uOffset = ySize
             val vOffset = ySize + uvSize
             var nv21Offset = ySize
-            for (i in 0 until uvSize) {
-                nv21[nv21Offset++] = bytes[vOffset + i] // V
-                nv21[nv21Offset++] = bytes[uOffset + i] // U
+            var i = 0
+            val end4 = uvSize - (uvSize % 4)
+            while (i < end4) {
+                nv21[nv21Offset]     = bytes[vOffset + i]
+                nv21[nv21Offset + 1] = bytes[uOffset + i]
+                nv21[nv21Offset + 2] = bytes[vOffset + i + 1]
+                nv21[nv21Offset + 3] = bytes[uOffset + i + 1]
+                nv21[nv21Offset + 4] = bytes[vOffset + i + 2]
+                nv21[nv21Offset + 5] = bytes[uOffset + i + 2]
+                nv21[nv21Offset + 6] = bytes[vOffset + i + 3]
+                nv21[nv21Offset + 7] = bytes[uOffset + i + 3]
+                nv21Offset += 8
+                i += 4
+            }
+            while (i < uvSize) {
+                nv21[nv21Offset++] = bytes[vOffset + i]
+                nv21[nv21Offset++] = bytes[uOffset + i]
+                i++
             }
 
             val yuvImage = YuvImage(nv21, ImageFormat.NV21, frame.width, frame.height, null)
@@ -207,12 +226,9 @@ class StreamService(
         webSocket = null
     }
 
-    fun destroy() {
-        stop()
-    }
-
     companion object {
         private const val TAG = "StreamService"
+        private const val MAX_WS_QUEUE = 256L * 1024 // Skip encoding when write queue > 256 KB
 
         val client: OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)

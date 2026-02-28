@@ -2,6 +2,7 @@ const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 8080;
 const MAX_BUFFER = 1024 * 1024; // 1 MB — drop frames for slow viewers
+const MAX_SENDERS = 1;
 const HANDSHAKE_TIMEOUT_MS = 5000;
 
 const wss = new WebSocketServer({ port: PORT, maxPayload: 512 * 1024 });
@@ -25,6 +26,11 @@ wss.on("connection", (ws) => {
       try {
         const msg = JSON.parse(data.toString());
         if (msg.role === "sender") {
+          if (senders.size >= MAX_SENDERS) {
+            ws.close(4001, "Maximum senders reached");
+            clearTimeout(handshakeTimer);
+            return;
+          }
           role = "sender";
           senders.add(ws);
           clearTimeout(handshakeTimer);

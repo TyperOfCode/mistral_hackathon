@@ -31,6 +31,6 @@ class StreamViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        streamService.destroy()
+        streamService.stop()
     }
 }
