@@ -133,6 +133,28 @@ body {
   color: rgba(255, 255, 255, 0.6);
 }
 
+.transcript-line.assistant {
+  color: rgba(130, 180, 255, 0.95);
+  border-left: 2px solid rgba(100, 160, 255, 0.5);
+  padding-left: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.loading-dots span {
+  animation: dot-pulse 1.4s infinite;
+  opacity: 0.2;
+  font-size: 20px;
+  letter-spacing: 2px;
+}
+.loading-dots span:nth-child(2) { animation-delay: 0.2s; }
+.loading-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes dot-pulse {
+  0%, 80%, 100% { opacity: 0.2; }
+  40% { opacity: 1; }
+}
+
 /* Silence countdown bar */
 #silence-countdown {
   margin-top: 8px;
@@ -157,46 +179,6 @@ body {
 @keyframes countdown-shrink {
   from { transform: scaleX(1); }
   to { transform: scaleX(0); }
-}
-
-/* Claude response panel */
-#claude-response-panel {
-  position: absolute;
-  top: calc(45vh + 32px);
-  left: 16px;
-  width: 40%;
-  max-width: 520px;
-  max-height: 35vh;
-  overflow-y: auto;
-  scrollbar-width: none;
-  background: rgba(10, 20, 40, 0.7);
-  border-left: 3px solid rgba(100, 160, 255, 0.6);
-  border-radius: 8px;
-  padding: 12px 16px;
-}
-
-#claude-response-panel::-webkit-scrollbar {
-  display: none;
-}
-
-#claude-response-panel.hidden {
-  display: none;
-}
-
-#claude-response-header {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 1px;
-  color: rgba(100, 160, 255, 0.8);
-  margin-bottom: 8px;
-}
-
-#claude-response-text {
-  font-size: 14px;
-  line-height: 1.5;
-  color: #dde;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 /* Agent terminal */
