@@ -1,4 +1,4 @@
-// VibeVision — client-side app
+// Glasstral — client-side app
 // Vanilla JS: webcam, audio capture, WebSocket, HUD rendering
 
 (function () {
@@ -12,21 +12,8 @@
   let activeAgentId = null;
   let orchestratorTimeout = null;
   let errorTimeout = null;
-
-  // Transcript state
-  let partialBuffer = "";            // accumulates text.delta fragments
-  let transcriptLines = [];          // { text, ts } completed lines
-  const MAX_LINES = 20;
-  const FADE_AFTER_MS = 12000;       // start fading after 12s
-
-  // Claude response state
-  let claudeResponseText = "";
-
-  // Silence detection state (client-side)
-  const SILENCE_DELAY_MS = 1000;
-  const COUNTDOWN_SHOW_MS = 500; // show bar after this much silence
-  let silenceTimer = null;       // full 1s send timer
-  let silenceShowTimer = null;   // 500ms delay before showing bar
+  let transcriptionFinalTimeout = null;
+  let projects = [];
 
   // --- DOM refs ---
   const video = document.getElementById("webcam");
@@ -223,6 +210,16 @@
       case "error":
         showError(msg.text);
         break;
+      case "agent_tool_use":
+        handleAgentToolUse(msg);
+        break;
+      case "project_created":
+        projects.push(msg.project);
+        showOrchestrator("New project: " + msg.project.name);
+        break;
+      case "project_list":
+        projects = msg.projects;
+        break;
     }
   }
 
@@ -417,6 +414,29 @@
 
     renderAgentList();
     renderTerminal();
+  }
+
+  // --- Agent tool use ---
+  function handleAgentToolUse(msg) {
+    if (!agents[msg.agentId]) return;
+
+    let label = msg.toolName;
+    try {
+      const input = JSON.parse(msg.toolInput);
+      if (input.file_path) label += ": " + input.file_path;
+      else if (input.command) label += ": " + input.command;
+      else if (input.path) label += ": " + input.path;
+    } catch {}
+
+    agents[msg.agentId].lines.push("> " + label);
+
+    if (agents[msg.agentId].lines.length > 200) {
+      agents[msg.agentId].lines = agents[msg.agentId].lines.slice(-200);
+    }
+
+    if (msg.agentId === activeAgentId) {
+      renderTerminal();
+    }
   }
 
   // --- Render agent list ---

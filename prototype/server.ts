@@ -87,5 +87,5 @@ wss.on("connection", (ws: WebSocket) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`\n  VibeVision server running at http://localhost:${PORT}\n`);
+  console.log(`\n  Glasstral server running at http://localhost:${PORT}\n`);
 });

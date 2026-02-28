@@ -1,6 +1,7 @@
 import { spawn, ChildProcess } from "child_process";
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { EventEmitter } from "events";
+import { createInterface } from "readline";
 
 export type AgentStatus = "spawned" | "running" | "completed" | "errored";
 
@@ -9,50 +10,98 @@ export interface AgentInfo {
   task: string;
   status: AgentStatus;
   workdir: string;
+  projectId: string | null;
+  sessionId: string | null;
 }
 
-export interface AgentEvents {
-  output: (agentId: string, line: string) => void;
-  status: (agentId: string, status: AgentStatus, task: string) => void;
+export interface VibeMessage {
+  role: string;
+  content: string | null;
+  tool_calls?: Array<{
+    id: string;
+    type: string;
+    function: { name: string; arguments: string };
+  }>;
 }
 
 export class AgentManager extends EventEmitter {
-  private agents = new Map<string, { info: AgentInfo; proc: ChildProcess }>();
+  private agents = new Map<
+    string,
+    { info: AgentInfo; proc: ChildProcess }
+  >();
 
-  spawnAgent(task: string, workdir?: string): string {
-    const id = uuidv4().slice(0, 8);
-    const cwd = workdir || process.cwd();
+  spawnAgent(
+    task: string,
+    workdir: string,
+    opts?: { projectId?: string; resumeSessionId?: string }
+  ): string {
+    const id = randomUUID().slice(0, 8);
 
-    const info: AgentInfo = { id, task, status: "spawned", workdir: cwd };
+    const info: AgentInfo = {
+      id,
+      task,
+      status: "spawned",
+      workdir,
+      projectId: opts?.projectId ?? null,
+      sessionId: null,
+    };
     this.emit("status", id, "spawned", task);
 
-    console.log(`[agent-mgr] spawning agent ${id}: "${task}" in ${cwd}`);
+    console.log(`[agent-mgr] spawning vibe agent ${id}: "${task}" in ${workdir}`);
 
-    // Try claude first, fall back to echo for testing
-    const proc = spawn("claude", ["--dangerously-skip-permissions", "-p", task], {
-      cwd,
+    const args = ["-p", task, "--workdir", workdir, "--output", "streaming"];
+
+    if (opts?.resumeSessionId) {
+      args.push("--resume", opts.resumeSessionId);
+    }
+
+    const proc = spawn("vibe", args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env },
     });
 
     this.agents.set(id, { info, proc });
 
-    proc.stdout?.on("data", (chunk: Buffer) => {
+    // Parse streaming JSON output line-by-line
+    const rl = createInterface({ input: proc.stdout! });
+
+    rl.on("line", (line: string) => {
       info.status = "running";
-      const lines = chunk.toString().split("\n");
-      for (const line of lines) {
-        if (line.length > 0) {
+
+      try {
+        const msg: VibeMessage = JSON.parse(line);
+
+        if (msg.content && msg.role === "assistant") {
+          this.emit("output", id, msg.content);
+        }
+
+        if (msg.tool_calls) {
+          for (const tc of msg.tool_calls) {
+            this.emit("tool_use", id, tc.function.name, tc.function.arguments);
+            this.emit(
+              "output",
+              id,
+              `[tool] ${tc.function.name}: ${truncate(tc.function.arguments, 200)}`
+            );
+          }
+        }
+
+        if (msg.content && msg.role === "system") {
+          this.emit("output", id, `[system] ${msg.content}`);
+        }
+      } catch {
+        if (line.trim().length > 0) {
           this.emit("output", id, line);
         }
       }
+
       this.emit("status", id, "running", task);
     });
 
     proc.stderr?.on("data", (chunk: Buffer) => {
-      info.status = "running";
       const lines = chunk.toString().split("\n");
       for (const line of lines) {
-        if (line.length > 0) {
+        if (line.trim().length > 0) {
           this.emit("output", id, `[stderr] ${line}`);
         }
       }
@@ -97,4 +146,8 @@ export class AgentManager extends EventEmitter {
     }
     this.agents.clear();
   }
+}
+
+function truncate(s: string, max: number): string {
+  return s.length > max ? s.slice(0, max) + "..." : s;
 }

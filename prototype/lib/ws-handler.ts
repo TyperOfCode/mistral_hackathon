@@ -2,7 +2,7 @@ import WebSocket from "ws";
 import { VoxtralClient } from "./voxtral-client.js";
 import { Orchestrator } from "./orchestrator.js";
 import { AgentManager } from "./agent-manager.js";
-import { ClaudeResponder } from "./claude-responder.js";
+import { listProjects } from "./project-registry.js";
 import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
 
 export function handleConnection(ws: WebSocket, apiKey: string): void {
@@ -17,17 +17,24 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     }
   };
 
+  // Send current project list on connect
+  send({ type: "project_list", projects: listProjects() });
+
   // --- Agent Manager events ---
   agentManager.on("output", (agentId: string, line: string) => {
     send({ type: "agent_output", agentId, line });
   });
 
   agentManager.on(
-    "status",
-    (agentId: string, status: any, task: string) => {
-      send({ type: "agent_status", agentId, status, task });
+    "tool_use",
+    (agentId: string, toolName: string, toolInput: string) => {
+      send({ type: "agent_tool_use", agentId, toolName, toolInput });
     }
   );
+
+  agentManager.on("status", (agentId: string, status: any, task: string) => {
+    send({ type: "agent_status", agentId, status, task });
+  });
 
   // --- Orchestrator ---
   const orchestrator = new Orchestrator(apiKey, agentManager, {
@@ -41,6 +48,9 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     onSwitchAgent: (agentId) => {
       activeAgentId = agentId;
       send({ type: "orchestrator_message", text: `Switched to agent ${agentId}` });
+    },
+    onProjectCreated: (project) => {
+      send({ type: "project_created", project });
     },
     onError: (err) => {
       send({ type: "error", text: err.message });
@@ -78,10 +88,11 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
   const voxtral = new VoxtralClient(apiKey);
 
   voxtral.on("transcription", (data: { kind: "partial" | "final"; text: string }) => {
-    if (data.kind === "final") {
-      console.log("[ws-handler] voxtral FINAL transcription:", JSON.stringify(data.text).slice(0, 100));
-    }
     send({ type: "transcription", kind: data.kind, text: data.text });
+
+    if (data.kind === "final" && data.text.trim().length > 0) {
+      orchestrator.handleTranscription(data.text.trim());
+    }
   });
 
   voxtral.on("error", (err: Error) => {
