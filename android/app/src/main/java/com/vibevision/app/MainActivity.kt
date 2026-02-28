@@ -6,10 +6,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vibevision.app.ui.screens.HomeScreen
 import com.vibevision.app.ui.theme.VibeVisionTheme
+import com.vibevision.app.stream.StreamViewModel
 import com.vibevision.app.wearables.WearablesViewModel
 
 class MainActivity : ComponentActivity() {
@@ -38,14 +41,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             VibeVisionTheme {
                 val wearablesViewModel: WearablesViewModel = viewModel()
+                val streamViewModel: StreamViewModel = viewModel()
+                val streamState by streamViewModel.state.collectAsState()
 
                 HomeScreen(
                     wearablesViewModel = wearablesViewModel,
-                    isStreaming = false,
-                    frameCount = 0L,
-                    streamError = null,
-                    onStartStreaming = { /* wired in Unit 5 */ },
-                    onStopStreaming = { /* wired in Unit 5 */ }
+                    isStreaming = streamState.isStreaming,
+                    frameCount = streamState.frameCount,
+                    streamError = streamState.error,
+                    onStartStreaming = { url -> streamViewModel.startStreaming(url) },
+                    onStopStreaming = { streamViewModel.stopStreaming() }
                 )
             }
         }
