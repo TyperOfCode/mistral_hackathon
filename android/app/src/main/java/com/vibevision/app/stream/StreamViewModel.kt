@@ -5,6 +5,12 @@ import androidx.lifecycle.AndroidViewModel
 import com.meta.wearable.dat.core.selectors.DeviceSelector
 import kotlinx.coroutines.flow.StateFlow
 
+data class StreamState(
+    val isStreaming: Boolean = false,
+    val frameCount: Long = 0,
+    val error: String? = null
+)
+
 class StreamViewModel(
     application: Application,
     private val deviceSelector: DeviceSelector

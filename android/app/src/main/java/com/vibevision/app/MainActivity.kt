@@ -19,7 +19,6 @@ import com.vibevision.app.stream.StreamViewModelFactory
 import com.vibevision.app.ui.screens.HomeScreen
 import com.vibevision.app.ui.theme.VibeVisionTheme
 import com.vibevision.app.wearables.WearablesViewModel
-import kotlinx.coroutines.runBlocking
 
 class MainActivity : ComponentActivity() {
 
@@ -66,9 +65,11 @@ class MainActivity : ComponentActivity() {
 
     private fun requestWearablePermissionAndShow() {
         val statusResult = Wearables.checkPermissionStatus(Permission.CAMERA)
-        val status = statusResult.getOrNull()
+        statusResult.onFailure { error, _ ->
+            android.util.Log.w("MainActivity", "Permission check failed: ${error.description}")
+        }
 
-        if (status == PermissionStatus.Granted) {
+        if (statusResult.getOrNull() == PermissionStatus.Granted) {
             showApp()
         } else {
             wearablePermissionLauncher.launch(Permission.CAMERA)

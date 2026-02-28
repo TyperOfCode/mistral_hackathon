@@ -7,6 +7,7 @@ import android.graphics.YuvImage
 import com.meta.wearable.dat.camera.startStreamSession
 import com.meta.wearable.dat.camera.StreamSession
 import com.meta.wearable.dat.camera.types.StreamConfiguration
+import com.meta.wearable.dat.camera.types.StreamSessionState
 import com.meta.wearable.dat.camera.types.VideoFrame
 import com.meta.wearable.dat.camera.types.VideoQuality
 import com.meta.wearable.dat.core.Wearables
@@ -29,12 +30,6 @@ import okio.ByteString.Companion.toByteString
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
-data class StreamState(
-    val isStreaming: Boolean = false,
-    val frameCount: Long = 0,
-    val error: String? = null
-)
-
 class StreamService(
     private val context: Context,
     private val deviceSelector: DeviceSelector
@@ -46,9 +41,17 @@ class StreamService(
     private val supervisorJob = SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.IO + supervisorJob)
     private var streamJob: Job? = null
-    private var stateJob: Job? = null
     private var webSocket: WebSocket? = null
     private var streamSession: StreamSession? = null
+
+    // Reusable buffers to reduce GC pressure at 24fps
+    private var i420Buffer: ByteArray? = null
+    private var nv21Buffer: ByteArray? = null
+    private val jpegStream = ByteArrayOutputStream(65536)
+
+    // Throttle UI updates to ~2x/sec instead of 24x/sec
+    private var localFrameCount = 0L
+    private var lastUiUpdateMs = 0L
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -58,9 +61,22 @@ class StreamService(
     fun start(serverUrl: String) {
         if (_state.value.isStreaming) return
 
-        _state.update { StreamState(isStreaming = true) }
+        val trimmed = serverUrl.trim()
+        if (trimmed.isEmpty() || (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://"))) {
+            _state.update { it.copy(error = "Invalid URL: must start with ws:// or wss://") }
+            return
+        }
 
-        val request = Request.Builder().url(serverUrl).build()
+        val request = try {
+            Request.Builder().url(trimmed).build()
+        } catch (e: IllegalArgumentException) {
+            _state.update { it.copy(error = "Malformed URL: ${e.message}") }
+            return
+        }
+
+        _state.update { StreamState(isStreaming = true) }
+        localFrameCount = 0L
+        lastUiUpdateMs = 0L
 
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -91,11 +107,10 @@ class StreamService(
                 )
                 streamSession = session
 
-                // Monitor session state
-                stateJob = scope.launch {
+                // Monitor session state as child coroutine — auto-cancelled with streamJob
+                launch {
                     session.state.collect { sessionState ->
-                        // Clean up if session closes unexpectedly
-                        if (sessionState.name == "CLOSED" || sessionState.name == "STOPPED") {
+                        if (sessionState == StreamSessionState.STOPPED) {
                             if (_state.value.isStreaming) {
                                 _state.update { it.copy(isStreaming = false) }
                             }
@@ -110,7 +125,12 @@ class StreamService(
 
                     if (jpeg != null) {
                         webSocket?.send(jpeg.toByteString())
-                        _state.update { it.copy(frameCount = it.frameCount + 1) }
+                        localFrameCount++
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiUpdateMs > 500) {
+                            lastUiUpdateMs = now
+                            _state.update { it.copy(frameCount = localFrameCount) }
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -125,59 +145,53 @@ class StreamService(
     private fun convertFrameToJpeg(frame: VideoFrame): ByteArray? {
         return try {
             val buffer = frame.buffer
-            val bytes = ByteArray(buffer.remaining())
+            val needed = buffer.remaining()
+
+            val bytes = i420Buffer?.takeIf { it.size >= needed }
+                ?: ByteArray(needed).also { i420Buffer = it }
             val pos = buffer.position()
-            buffer.get(bytes)
+            buffer.get(bytes, 0, needed)
             buffer.position(pos)
 
-            val nv21 = i420ToNv21(bytes, frame.width, frame.height)
+            val ySize = frame.width * frame.height
+            val nv21Size = ySize + ySize / 2
+
+            val nv21 = nv21Buffer?.takeIf { it.size >= nv21Size }
+                ?: ByteArray(nv21Size).also { nv21Buffer = it }
+
+            // I420 (YUV planar): YYYYYYYY UU VV → NV21 (semi-planar): YYYYYYYY VUVU
+            bytes.copyInto(nv21, 0, 0, ySize)
+            val uvSize = ySize / 4
+            val uOffset = ySize
+            val vOffset = ySize + uvSize
+            var nv21Offset = ySize
+            for (i in 0 until uvSize) {
+                nv21[nv21Offset++] = bytes[vOffset + i] // V
+                nv21[nv21Offset++] = bytes[uOffset + i] // U
+            }
+
             val yuvImage = YuvImage(nv21, ImageFormat.NV21, frame.width, frame.height, null)
-            val out = ByteArrayOutputStream()
-            yuvImage.compressToJpeg(Rect(0, 0, frame.width, frame.height), 50, out)
-            out.toByteArray()
+            jpegStream.reset()
+            yuvImage.compressToJpeg(Rect(0, 0, frame.width, frame.height), 50, jpegStream)
+            jpegStream.toByteArray()
         } catch (e: Exception) {
             null
         }
     }
 
-    /**
-     * I420 (YUV planar): YYYYYYYY UU VV
-     * NV21 (YUV semi-planar): YYYYYYYY VUVU
-     */
-    private fun i420ToNv21(data: ByteArray, width: Int, height: Int): ByteArray {
-        val ySize = width * height
-        val uvSize = ySize / 4
-        val nv21 = ByteArray(ySize + ySize / 2)
-
-        System.arraycopy(data, 0, nv21, 0, ySize)
-
-        val uOffset = ySize
-        val vOffset = ySize + uvSize
-        var nv21Offset = ySize
-
-        for (i in 0 until uvSize) {
-            nv21[nv21Offset++] = data[vOffset + i] // V
-            nv21[nv21Offset++] = data[uOffset + i] // U
-        }
-
-        return nv21
-    }
-
     fun stop() {
         _state.update { it.copy(isStreaming = false) }
-        stateJob?.cancel()
-        stateJob = null
         streamJob?.cancel()
         streamJob = null
-        streamSession?.close()
+        runCatching { streamSession?.close() }
         streamSession = null
-        webSocket?.close(1000, "User stopped streaming")
+        runCatching { webSocket?.close(1000, "User stopped streaming") }
         webSocket = null
     }
 
     fun destroy() {
         stop()
         supervisorJob.cancel()
-        client.dispatcher.executorService.shutdown()
+        runCatching { client.dispatcher.executorService.shutdown() }
     }
 }

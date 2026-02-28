@@ -55,7 +55,9 @@
     const frameEl = document.getElementById("frame");
     const placeholderEl = document.getElementById("placeholder");
 
-    let prevBlobUrl = null;
+    let pendingFrame = null;
+    let displayedBlobUrl = null;
+    let rafScheduled = false;
 
     function connect() {
       const wsUrl = `ws://${location.hostname || "localhost"}:8080`;
@@ -71,15 +73,23 @@
       };
 
       ws.onmessage = (event) => {
-        // Revoke previous blob URL to prevent memory leak
-        if (prevBlobUrl) {
-          URL.revokeObjectURL(prevBlobUrl);
+        if (pendingFrame) URL.revokeObjectURL(pendingFrame);
+        pendingFrame = URL.createObjectURL(new Blob([event.data], { type: "image/jpeg" }));
+
+        if (!rafScheduled) {
+          rafScheduled = true;
+          requestAnimationFrame(() => {
+            rafScheduled = false;
+            if (pendingFrame) {
+              if (displayedBlobUrl) URL.revokeObjectURL(displayedBlobUrl);
+              displayedBlobUrl = pendingFrame;
+              pendingFrame = null;
+              frameEl.src = displayedBlobUrl;
+              frameEl.style.display = "block";
+              placeholderEl.style.display = "none";
+            }
+          });
         }
-        const blob = new Blob([event.data], { type: "image/jpeg" });
-        prevBlobUrl = URL.createObjectURL(blob);
-        frameEl.src = prevBlobUrl;
-        frameEl.style.display = "block";
-        placeholderEl.style.display = "none";
       };
 
       ws.onclose = () => {

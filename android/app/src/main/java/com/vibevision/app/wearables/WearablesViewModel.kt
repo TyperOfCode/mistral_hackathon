@@ -7,6 +7,7 @@ import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
 import com.meta.wearable.dat.core.selectors.DeviceSelector
 import com.meta.wearable.dat.core.types.DeviceIdentifier
 import com.meta.wearable.dat.core.types.RegistrationState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +54,8 @@ class WearablesViewModel : ViewModel() {
                 Wearables.registrationState.collect { regState ->
                     _state.update { it.copy(registrationState = regState) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) { }
         }
     }

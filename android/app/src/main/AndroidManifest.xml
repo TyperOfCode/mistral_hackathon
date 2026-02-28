@@ -6,7 +6,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
-        android:name=".VibeVisionApplication"
         android:allowBackup="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
