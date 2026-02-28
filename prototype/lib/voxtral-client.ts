@@ -1,5 +1,10 @@
-import WebSocket from "ws";
 import { EventEmitter } from "events";
+import {
+  RealtimeTranscription,
+  AudioEncoding,
+  type RealtimeEvent,
+} from "@mistralai/mistralai/extra/realtime";
+import type { RealtimeConnection } from "@mistralai/mistralai/extra/realtime";
 
 export interface VoxtralEvents {
   transcription: (data: { kind: "partial" | "final"; text: string }) => void;
@@ -8,130 +13,119 @@ export interface VoxtralEvents {
   open: () => void;
 }
 
+const MODEL = "voxtral-mini-transcribe-realtime-2602";
+
 export class VoxtralClient extends EventEmitter {
-  private ws: WebSocket | null = null;
   private apiKey: string;
-  private url: string;
+  private connection: RealtimeConnection | null = null;
+  private client: RealtimeTranscription;
 
   constructor(apiKey: string) {
     super();
     this.apiKey = apiKey;
-    this.url = "wss://api.mistral.ai/v1/realtime";
+    this.client = new RealtimeTranscription({ apiKey });
   }
 
-  connect(): void {
-    this.ws = new WebSocket(this.url, {
-      headers: { Authorization: `Bearer ${this.apiKey}` },
-    });
-
-    this.ws.on("open", () => {
-      console.log("[voxtral] connected");
-      // Configure session for transcription
-      this.send({
-        type: "session.update",
-        session: {
-          model: "mistral-small-latest",
-          modalities: ["text"],
-          input_audio_format: "pcm16",
-          input_audio_sample_rate: 16000,
-          turn_detection: {
-            type: "server_vad",
-            silence_duration_ms: 500,
-          },
+  async connect(): Promise<void> {
+    try {
+      this.connection = await this.client.connect(MODEL, {
+        audioFormat: {
+          encoding: AudioEncoding.PcmS16le,
+          sampleRate: 16000,
         },
       });
+
+      console.log("[voxtral] connected");
       this.emit("open");
-    });
 
-    this.ws.on("message", (data: WebSocket.Data) => {
-      try {
-        const msg = JSON.parse(data.toString());
-        this.handleMessage(msg);
-      } catch (e) {
-        console.error("[voxtral] parse error:", e);
-      }
-    });
-
-    this.ws.on("error", (err: Error) => {
-      console.error("[voxtral] ws error:", err.message);
-      this.emit("error", err);
-    });
-
-    this.ws.on("close", () => {
-      console.log("[voxtral] disconnected");
+      // Process events in background
+      this.processEvents();
+    } catch (err: any) {
+      console.error("[voxtral] connection failed:", err.message);
+      this.emit("error", err instanceof Error ? err : new Error(String(err)));
       this.emit("close");
-    });
+    }
   }
 
-  private handleMessage(msg: any): void {
-    // Log all message types for debugging
-    console.log("[voxtral] recv:", msg.type, JSON.stringify(msg).slice(0, 200));
+  private async processEvents(): Promise<void> {
+    if (!this.connection) return;
 
-    switch (msg.type) {
-      // Standard Realtime API events
-      case "conversation.item.input_audio_transcription.delta":
-        this.emit("transcription", { kind: "partial", text: msg.delta || msg.text || "" });
-        break;
-      case "conversation.item.input_audio_transcription.completed":
-        this.emit("transcription", { kind: "final", text: msg.transcript || msg.text || "" });
+    try {
+      for await (const event of this.connection) {
+        this.handleEvent(event);
+      }
+    } catch (err: any) {
+      console.error("[voxtral] event loop error:", err.message);
+      this.emit("error", err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      console.log("[voxtral] disconnected");
+      this.connection = null;
+      this.emit("close");
+    }
+  }
+
+  private handleEvent(event: RealtimeEvent): void {
+    console.log("[voxtral] recv:", event.type);
+
+    switch (event.type) {
+      case "transcription.text.delta":
+        this.emit("transcription", {
+          kind: "partial",
+          text: (event as any).text || "",
+        });
         break;
 
-      // Alternative event names (Voxtral-specific)
-      case "transcription.delta":
-        this.emit("transcription", { kind: "partial", text: msg.delta || msg.text || "" });
-        break;
       case "transcription.done":
-      case "transcription.completed":
-        this.emit("transcription", { kind: "final", text: msg.text || msg.transcript || "" });
+        this.emit("transcription", {
+          kind: "final",
+          text: (event as any).text || "",
+        });
         break;
 
-      // Response text (if model responds with text)
-      case "response.audio_transcript.delta":
-        this.emit("transcription", { kind: "partial", text: msg.delta || "" });
-        break;
-      case "response.audio_transcript.done":
-        this.emit("transcription", { kind: "final", text: msg.transcript || "" });
+      case "transcription.segment":
+        this.emit("transcription", {
+          kind: "partial",
+          text: (event as any).text || "",
+        });
         break;
 
-      case "error":
-        console.error("[voxtral] API error:", msg.error || msg);
-        this.emit("error", new Error(JSON.stringify(msg.error || msg)));
+      case "transcription.language":
+        console.log("[voxtral] detected language:", (event as any).language);
         break;
 
       case "session.created":
       case "session.updated":
-        console.log("[voxtral]", msg.type);
+        console.log("[voxtral]", event.type);
         break;
 
+      case "error": {
+        const errMsg =
+          typeof (event as any).error?.message === "string"
+            ? (event as any).error.message
+            : JSON.stringify((event as any).error);
+        console.error("[voxtral] API error:", errMsg);
+        this.emit("error", new Error(errMsg));
+        break;
+      }
+
       default:
-        // Log unknown types for debugging
+        console.log("[voxtral] unhandled event:", event.type);
         break;
     }
   }
 
   sendAudio(base64Audio: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.send({
-      type: "input_audio_buffer.append",
-      audio: base64Audio,
+    if (!this.connection || this.connection.isClosed) return;
+    const bytes = Uint8Array.from(Buffer.from(base64Audio, "base64"));
+    this.connection.sendAudio(bytes).catch((err) => {
+      console.error("[voxtral] sendAudio error:", err.message);
     });
   }
 
-  commitAudio(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.send({ type: "input_audio_buffer.commit" });
-  }
-
-  private send(msg: any): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
-    }
-  }
-
   close(): void {
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
+    if (this.connection) {
+      this.connection.close().catch(() => {});
+      this.connection = null;
     }
   }
 }

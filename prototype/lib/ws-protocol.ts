@@ -4,7 +4,12 @@ export type AudioDataMsg = {
   audio: string; // base64 PCM 16-bit 16kHz mono
 };
 
-export type ClientMsg = AudioDataMsg;
+export type SendToClaudeMsg = {
+  type: "send_to_claude";
+  text: string;
+};
+
+export type ClientMsg = AudioDataMsg | SendToClaudeMsg;
 
 // Server → Browser
 export type TranscriptionMsg = {
@@ -36,9 +41,23 @@ export type ErrorMsg = {
   text: string;
 };
 
+export type ClaudeResponseDeltaMsg = {
+  type: "claude_response_delta";
+  text: string;
+};
+
+export type ClaudeResponseStatusMsg = {
+  type: "claude_response_status";
+  status: "started" | "done" | "error" | "aborted";
+  prompt?: string;
+  error?: string;
+};
+
 export type ServerMsg =
   | TranscriptionMsg
   | AgentOutputMsg
   | AgentStatusMsg
   | OrchestratorMsg
-  | ErrorMsg;
+  | ErrorMsg
+  | ClaudeResponseDeltaMsg
+  | ClaudeResponseStatusMsg;

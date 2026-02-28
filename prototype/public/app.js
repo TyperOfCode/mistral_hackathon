@@ -12,7 +12,21 @@
   let activeAgentId = null;
   let orchestratorTimeout = null;
   let errorTimeout = null;
-  let transcriptionFinalTimeout = null;
+
+  // Transcript state
+  let partialBuffer = "";            // accumulates text.delta fragments
+  let transcriptLines = [];          // { text, ts } completed lines
+  const MAX_LINES = 20;
+  const FADE_AFTER_MS = 12000;       // start fading after 12s
+
+  // Claude response state
+  let claudeResponseText = "";
+
+  // Silence detection state (client-side)
+  const SILENCE_DELAY_MS = 1000;
+  const COUNTDOWN_SHOW_MS = 500; // show bar after this much silence
+  let silenceTimer = null;       // full 1s send timer
+  let silenceShowTimer = null;   // 500ms delay before showing bar
 
   // --- DOM refs ---
   const video = document.getElementById("webcam");
@@ -20,13 +34,18 @@
   const ctx = canvas.getContext("2d");
   const orchestratorBar = document.getElementById("orchestrator-bar");
   const micIndicator = document.getElementById("mic-indicator");
-  const transcriptionFinal = document.getElementById("transcription-final");
-  const transcriptionPartial = document.getElementById("transcription-partial");
+  const transcriptPanel = document.getElementById("transcript-panel");
+  const transcriptLinesEl = document.getElementById("transcript-lines");
   const agentTerminal = document.getElementById("agent-terminal");
   const agentTerminalHeader = document.getElementById("agent-terminal-header");
   const agentTerminalOutput = document.getElementById("agent-terminal-output");
   const agentList = document.getElementById("agent-list");
   const errorDisplay = document.getElementById("error-display");
+  const claudePanel = document.getElementById("claude-response-panel");
+  const claudeTextEl = document.getElementById("claude-response-text");
+  const claudeHeaderEl = document.getElementById("claude-response-header");
+  const silenceCountdown = document.getElementById("silence-countdown");
+  const silenceCountdownBar = document.getElementById("silence-countdown-bar");
 
   // --- Webcam ---
   async function initWebcam() {
@@ -181,6 +200,7 @@
   }
 
   function handleServerMessage(msg) {
+    console.log("[app] <<< server msg:", msg.type, msg.type === "transcription" ? `kind=${msg.kind} text="${msg.text}"` : "", msg.type === "claude_response_status" ? `status=${msg.status}` : "", msg.type === "claude_response_delta" ? `delta="${msg.text?.slice(0,50)}"` : "");
     switch (msg.type) {
       case "transcription":
         handleTranscription(msg);
@@ -194,27 +214,174 @@
       case "orchestrator_message":
         showOrchestrator(msg.text);
         break;
+      case "claude_response_status":
+        handleClaudeStatus(msg);
+        break;
+      case "claude_response_delta":
+        handleClaudeDelta(msg);
+        break;
       case "error":
         showError(msg.text);
         break;
     }
   }
 
-  // --- Transcription ---
-  function handleTranscription(msg) {
-    if (msg.kind === "partial") {
-      transcriptionPartial.textContent = msg.text;
-    } else {
-      transcriptionFinal.textContent = msg.text;
-      transcriptionPartial.textContent = "";
-
-      // Clear final after 8s
-      clearTimeout(transcriptionFinalTimeout);
-      transcriptionFinalTimeout = setTimeout(() => {
-        transcriptionFinal.textContent = "";
-      }, 8000);
+  // --- Claude Response ---
+  function handleClaudeStatus(msg) {
+    console.log("[app] handleClaudeStatus:", msg.status, msg.prompt ? `prompt="${msg.prompt.slice(0,60)}"` : "", msg.error || "");
+    switch (msg.status) {
+      case "started":
+        cancelSilenceTimer();
+        claudeResponseText = "";
+        claudeTextEl.textContent = "";
+        claudePanel.classList.remove("hidden");
+        const label = msg.prompt && msg.prompt.length > 60
+          ? msg.prompt.slice(0, 60) + "..."
+          : (msg.prompt || "Claude");
+        claudeHeaderEl.textContent = label;
+        console.log("[app] claude panel shown, header:", label);
+        break;
+      case "done":
+        console.log("[app] claude response done, total length:", claudeResponseText.length);
+        break;
+      case "error":
+        console.error("[app] claude error:", msg.error);
+        claudeResponseText += "\n[error: " + (msg.error || "unknown") + "]";
+        claudeTextEl.textContent = claudeResponseText;
+        break;
+      case "aborted":
+        console.log("[app] claude aborted");
+        claudeResponseText += "\n[aborted]";
+        claudeTextEl.textContent = claudeResponseText;
+        break;
     }
   }
+
+  function handleClaudeDelta(msg) {
+    claudeResponseText += msg.text;
+    claudeTextEl.textContent = claudeResponseText;
+    claudePanel.scrollTop = claudePanel.scrollHeight;
+  }
+
+  // --- Transcription ---
+  function handleTranscription(msg) {
+    console.log("[app] handleTranscription kind=" + msg.kind + " text=\"" + msg.text?.slice(0, 60) + "\"");
+    if (msg.kind === "partial") {
+      partialBuffer += msg.text;
+      // Reset silence timer on every partial — voxtral may never send "final"
+      resetSilenceTimer();
+    } else {
+      const finalText = msg.text || partialBuffer;
+      console.log("[app] FINAL transcription: \"" + finalText.trim() + "\"");
+      if (finalText.trim().length > 0) {
+        transcriptLines.push({ text: finalText.trim(), ts: Date.now(), sent: false });
+        if (transcriptLines.length > MAX_LINES) {
+          transcriptLines = transcriptLines.slice(-MAX_LINES);
+        }
+      }
+      partialBuffer = "";
+      resetSilenceTimer();
+    }
+    renderTranscript();
+  }
+
+  function resetSilenceTimer() {
+    console.log("[app] resetSilenceTimer() — starting " + SILENCE_DELAY_MS + "ms timer");
+    clearTimeout(silenceTimer);
+    clearTimeout(silenceShowTimer);
+    silenceCountdown.classList.add("hidden");
+    silenceCountdownBar.style.animation = "none";
+
+    const remainingMs = SILENCE_DELAY_MS - COUNTDOWN_SHOW_MS;
+
+    silenceShowTimer = setTimeout(() => {
+      console.log("[app] 500ms silence — showing countdown bar (" + remainingMs + "ms animation)");
+      silenceCountdown.classList.remove("hidden");
+      void silenceCountdownBar.offsetWidth;
+      silenceCountdownBar.style.animation = `countdown-shrink ${remainingMs}ms linear forwards`;
+    }, COUNTDOWN_SHOW_MS);
+
+    silenceTimer = setTimeout(() => {
+      console.log("[app] 1s silence — firing sendBufferedToClaude()");
+      sendBufferedToClaude();
+    }, SILENCE_DELAY_MS);
+  }
+
+  function sendBufferedToClaude() {
+    clearTimeout(silenceShowTimer);
+    clearTimeout(silenceTimer);
+    silenceCountdown.classList.add("hidden");
+    silenceCountdownBar.style.animation = "none";
+
+    // Collect: any unsent transcript lines + current partial buffer
+    const parts = [];
+    for (const line of transcriptLines) {
+      if (!line.sent) parts.push(line.text);
+    }
+    if (partialBuffer.trim().length > 0) {
+      parts.push(partialBuffer.trim());
+      // Commit partial buffer as a transcript line
+      transcriptLines.push({ text: partialBuffer.trim(), ts: Date.now(), sent: true });
+      if (transcriptLines.length > MAX_LINES) {
+        transcriptLines = transcriptLines.slice(-MAX_LINES);
+      }
+      partialBuffer = "";
+    }
+
+    const text = parts.join(" ").trim();
+    console.log("[app] sendBufferedToClaude() — parts:", parts.length, "text:", text.slice(0, 100));
+
+    if (text.length === 0) {
+      console.log("[app] sendBufferedToClaude() — nothing to send");
+      return;
+    }
+
+    // Mark all lines as sent
+    for (const line of transcriptLines) {
+      line.sent = true;
+    }
+    renderTranscript();
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      const payload = JSON.stringify({ type: "send_to_claude", text });
+      console.log("[app] >>> ws.send:", payload.slice(0, 150));
+      ws.send(payload);
+    } else {
+      console.error("[app] WS not open! readyState:", ws ? ws.readyState : "null");
+    }
+  }
+
+  function cancelSilenceTimer() {
+    console.log("[app] cancelSilenceTimer()");
+    clearTimeout(silenceTimer);
+    clearTimeout(silenceShowTimer);
+    silenceCountdown.classList.add("hidden");
+    silenceCountdownBar.style.animation = "none";
+  }
+
+  function renderTranscript() {
+    const now = Date.now();
+    // Remove lines older than 30s
+    transcriptLines = transcriptLines.filter(l => now - l.ts < 30000);
+
+    let html = "";
+    for (const line of transcriptLines) {
+      const fading = (now - line.ts > FADE_AFTER_MS) ? " fading" : "";
+      const unsent = line.sent ? "" : " unsent";
+      html += `<div class="transcript-line${fading}${unsent}">${escapeHtml(line.text)}</div>`;
+    }
+
+    // Show current partial buffer as in-progress line
+    if (partialBuffer.trim().length > 0) {
+      html += `<div class="transcript-line partial">${escapeHtml(partialBuffer)}</div>`;
+    }
+
+    transcriptLinesEl.innerHTML = html;
+    transcriptPanel.scrollTop = transcriptPanel.scrollHeight;
+  }
+
+  // Periodically update fading
+  setInterval(renderTranscript, 2000);
 
   // --- Agent output ---
   function handleAgentOutput(msg) {

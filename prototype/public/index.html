@@ -22,10 +22,18 @@
       <span class="mic-label">MIC</span>
     </div>
 
-    <!-- Transcription (bottom-center) -->
-    <div id="transcription">
-      <div id="transcription-final"></div>
-      <div id="transcription-partial"></div>
+    <!-- Transcription panel (top-left) -->
+    <div id="transcript-panel">
+      <div id="transcript-lines"></div>
+      <div id="silence-countdown" class="hidden">
+        <div id="silence-countdown-bar"></div>
+      </div>
+    </div>
+
+    <!-- Claude response panel (below transcript) -->
+    <div id="claude-response-panel" class="hidden">
+      <div id="claude-response-header">Claude</div>
+      <div id="claude-response-text"></div>
     </div>
 
     <!-- Agent terminal (right panel) -->

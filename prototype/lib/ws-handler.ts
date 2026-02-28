@@ -2,6 +2,7 @@ import WebSocket from "ws";
 import { VoxtralClient } from "./voxtral-client.js";
 import { Orchestrator } from "./orchestrator.js";
 import { AgentManager } from "./agent-manager.js";
+import { ClaudeResponder } from "./claude-responder.js";
 import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
 
 export function handleConnection(ws: WebSocket, apiKey: string): void {
@@ -46,16 +47,41 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     },
   });
 
+  // --- Claude Responder ---
+  const claudeResponder = new ClaudeResponder();
+
+  claudeResponder.on("start", () => {
+    console.log("[ws-handler] claudeResponder emitted 'start'");
+  });
+
+  claudeResponder.on("delta", (text: string) => {
+    console.log("[ws-handler] claudeResponder delta:", JSON.stringify(text).slice(0, 80));
+    send({ type: "claude_response_delta", text });
+  });
+
+  claudeResponder.on("done", () => {
+    console.log("[ws-handler] claudeResponder done");
+    send({ type: "claude_response_status", status: "done" });
+  });
+
+  claudeResponder.on("error", (err: Error) => {
+    console.error("[ws-handler] claudeResponder error:", err.message);
+    send({ type: "claude_response_status", status: "error", error: err.message });
+  });
+
+  claudeResponder.on("aborted", () => {
+    console.log("[ws-handler] claudeResponder aborted");
+    send({ type: "claude_response_status", status: "aborted" });
+  });
+
   // --- Voxtral STT ---
   const voxtral = new VoxtralClient(apiKey);
 
   voxtral.on("transcription", (data: { kind: "partial" | "final"; text: string }) => {
-    send({ type: "transcription", kind: data.kind, text: data.text });
-
-    // On final transcription, send to orchestrator
-    if (data.kind === "final" && data.text.trim().length > 0) {
-      orchestrator.handleTranscription(data.text.trim());
+    if (data.kind === "final") {
+      console.log("[ws-handler] voxtral FINAL transcription:", JSON.stringify(data.text).slice(0, 100));
     }
+    send({ type: "transcription", kind: data.kind, text: data.text });
   });
 
   voxtral.on("error", (err: Error) => {
@@ -65,18 +91,34 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
 
   voxtral.on("close", () => {
     console.log("[ws-handler] voxtral closed, reconnecting...");
-    setTimeout(() => voxtral.connect(), 2000);
+    setTimeout(() => void voxtral.connect(), 2000);
   });
 
-  voxtral.connect();
+  void voxtral.connect();
 
   // --- Incoming messages from browser ---
   ws.on("message", (data: WebSocket.Data) => {
     try {
-      const msg: ClientMsg = JSON.parse(data.toString());
+      const raw = data.toString();
+      const msg: ClientMsg = JSON.parse(raw);
+      if (msg.type !== "audio_data") {
+        console.log("[ws-handler] <<< client msg:", msg.type, msg.type === "send_to_claude" ? `text="${(msg as any).text?.slice(0, 80)}"` : "");
+      }
       switch (msg.type) {
         case "audio_data":
           voxtral.sendAudio(msg.audio);
+          break;
+        case "send_to_claude":
+          if (msg.text && msg.text.trim().length > 0) {
+            const text = msg.text.trim();
+            console.log("[ws-handler] send_to_claude received, text length:", text.length, "text:", text.slice(0, 100));
+            console.log("[ws-handler] sending claude_response_status started");
+            send({ type: "claude_response_status", status: "started", prompt: text });
+            console.log("[ws-handler] calling claudeResponder.send()");
+            claudeResponder.send(text);
+          } else {
+            console.warn("[ws-handler] send_to_claude but text was empty/missing");
+          }
           break;
         default:
           console.warn("[ws-handler] unknown message type:", (msg as any).type);
@@ -89,6 +131,7 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
   // --- Cleanup ---
   ws.on("close", () => {
     console.log("[ws-handler] connection closed");
+    claudeResponder.abort();
     voxtral.close();
     agentManager.killAll();
   });
