@@ -60,18 +60,6 @@ export type ErrorMsg = {
   text: string;
 };
 
-export type ClaudeResponseDeltaMsg = {
-  type: "claude_response_delta";
-  text: string;
-};
-
-export type ClaudeResponseStatusMsg = {
-  type: "claude_response_status";
-  status: "started" | "done" | "error" | "aborted";
-  prompt?: string;
-  error?: string;
-};
-
 export type ServerMsg =
   | TranscriptionMsg
   | AgentOutputMsg
