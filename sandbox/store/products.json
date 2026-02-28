@@ -1,0 +1,30 @@
+[
+  {
+    "id": "sneakers-01",
+    "name": "Classic Sneakers",
+    "price": 89.99,
+    "image": "/products/sneakers.jpg",
+    "description": "Comfortable everyday sneakers with cushioned sole"
+  },
+  {
+    "id": "sunglasses-01",
+    "name": "Aviator Sunglasses",
+    "price": 149.99,
+    "image": "/products/sunglasses.jpg",
+    "description": "Polarized UV-protection aviator frames"
+  },
+  {
+    "id": "backpack-01",
+    "name": "Leather Backpack",
+    "price": 129.99,
+    "image": "/products/backpack.jpg",
+    "description": "Full-grain leather daypack with laptop sleeve"
+  },
+  {
+    "id": "watch-01",
+    "name": "Minimalist Watch",
+    "price": 199.99,
+    "image": "/products/watch.jpg",
+    "description": "Swiss movement with sapphire crystal face"
+  }
+]
