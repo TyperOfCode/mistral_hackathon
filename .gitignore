@@ -1,4 +1,4 @@
 .env*
-sandbox/*
-!sandbox/.gitkeep
+prototype/sandbox/*
+!prototype/sandbox/.gitkeep
 vibe-home/.env
