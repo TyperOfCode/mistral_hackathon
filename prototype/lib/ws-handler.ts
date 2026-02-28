@@ -1,8 +1,13 @@
 import WebSocket from "ws";
+import crypto from "crypto";
 import { VoxtralClient } from "./voxtral-client.js";
 import { Orchestrator } from "./orchestrator.js";
 import { MessageQueue } from "./message-queue.js";
 import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
+
+const WAKE_WORD = "misty";
+const WAKE_TIMEOUT_MS = 5000;
+const SNAPSHOT_TIMEOUT_MS = 10000;
 
 export function handleConnection(ws: WebSocket, apiKey: string): void {
   console.log("[ws-handler] new connection");
@@ -15,6 +20,74 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     }
   };
 
+  // --- Wake word state ---
+  let isAwake = false;
+  let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function setAwake(awake: boolean): void {
+    if (isAwake === awake) return;
+    isAwake = awake;
+    console.log(`[ws-handler] wake state: ${awake ? "AWAKE" : "ASLEEP"}`);
+    send({ type: "wake_state", awake });
+  }
+
+  function renewWakeTimer(): void {
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeTimer = setTimeout(() => {
+      setAwake(false);
+    }, WAKE_TIMEOUT_MS);
+  }
+
+  /**
+   * Checks text for wake word. Returns the command text to forward,
+   * or null if the message should be dropped (not awake, no wake word).
+   */
+  function processWakeWord(text: string): string | null {
+    const lower = text.toLowerCase();
+
+    // Check if text contains the wake word anywhere (case-insensitive)
+    const idx = lower.indexOf(WAKE_WORD);
+
+    if (idx !== -1) {
+      // Wake word found — activate and strip it (plus trailing punctuation/space)
+      setAwake(true);
+      renewWakeTimer();
+      const after = text.slice(idx + WAKE_WORD.length).replace(/^[,.!?:;\s]+/, "");
+      const before = text.slice(0, idx).replace(/[,.!?:;\s]+$/, "");
+      const command = [before, after].filter(Boolean).join(" ").trim();
+      return command.length > 0 ? command : null;
+    }
+
+    if (isAwake) {
+      // Already awake — renew timer and pass through
+      renewWakeTimer();
+      return text;
+    }
+
+    // Not awake and no wake word — drop
+    return null;
+  }
+
+  // --- Snapshot request/response plumbing ---
+  const pendingSnapshots = new Map<string, { resolve: (data: string) => void; reject: (err: Error) => void }>();
+
+  function requestSnapshot(): Promise<string> {
+    const id = crypto.randomUUID();
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingSnapshots.delete(id);
+        reject(new Error("Snapshot timed out — is the webcam active?"));
+      }, SNAPSHOT_TIMEOUT_MS);
+
+      pendingSnapshots.set(id, {
+        resolve: (data) => { clearTimeout(timer); pendingSnapshots.delete(id); resolve(data); },
+        reject: (err) => { clearTimeout(timer); pendingSnapshots.delete(id); reject(err); },
+      });
+
+      send({ type: "request_snapshot", id });
+    });
+  }
+
   // --- Orchestrator ---
   const orchestrator = new Orchestrator(apiKey, queue, {
     onText: (_text) => {
@@ -23,6 +96,10 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     onIoLine: (source, text) => {
       send({ type: "io_line", source, text });
     },
+    onDisplayImage: (url, alt) => {
+      send({ type: "display_image", url, alt });
+    },
+    onRequestSnapshot: () => requestSnapshot(),
     onError: (err) => {
       send({ type: "error", text: err.message });
     },
@@ -35,7 +112,10 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     send({ type: "transcription", kind: data.kind, text: data.text });
 
     if (data.kind === "final" && data.text.trim().length > 0) {
-      orchestrator.enqueue("user", data.text.trim());
+      const command = processWakeWord(data.text.trim());
+      if (command) {
+        orchestrator.enqueue("user", command);
+      }
     }
   });
 
@@ -65,9 +145,21 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
           break;
         case "send_text":
           if (msg.text && msg.text.trim().length > 0) {
-            orchestrator.enqueue("user", msg.text.trim());
+            const command = processWakeWord(msg.text.trim());
+            if (command) {
+              orchestrator.enqueue("user", command);
+            }
           }
           break;
+        case "snapshot_data": {
+          const pending = pendingSnapshots.get(msg.id);
+          if (pending) {
+            pending.resolve(msg.data);
+          } else {
+            console.warn("[ws-handler] received snapshot_data with unknown id:", msg.id);
+          }
+          break;
+        }
         default:
           console.warn("[ws-handler] unknown message type:", (msg as any).type);
       }

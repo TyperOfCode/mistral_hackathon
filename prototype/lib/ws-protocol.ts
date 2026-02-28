@@ -9,7 +9,13 @@ export type SendTextMsg = {
   text: string;
 };
 
-export type ClientMsg = AudioDataMsg | SendTextMsg;
+export type SnapshotDataMsg = {
+  type: "snapshot_data";
+  id: string;         // correlates with the request
+  data: string;       // base64 JPEG image data
+};
+
+export type ClientMsg = AudioDataMsg | SendTextMsg | SnapshotDataMsg;
 
 // Server -> Browser
 export type TranscriptionMsg = {
@@ -20,7 +26,7 @@ export type TranscriptionMsg = {
 
 export type IoLineMsg = {
   type: "io_line";
-  source: string; // e.g. "glasstral", "agent:frontend", "system"
+  source: string; // e.g. "misty", "agent:frontend", "system"
   text: string;
 };
 
@@ -29,7 +35,26 @@ export type ErrorMsg = {
   text: string;
 };
 
+export type WakeStateMsg = {
+  type: "wake_state";
+  awake: boolean;
+};
+
+export type DisplayImageMsg = {
+  type: "display_image";
+  url: string;   // URL path the browser can fetch (e.g. "/sandbox/project/image.png")
+  alt: string;   // description of the image
+};
+
+export type RequestSnapshotMsg = {
+  type: "request_snapshot";
+  id: string;    // unique ID to correlate response
+};
+
 export type ServerMsg =
   | TranscriptionMsg
   | IoLineMsg
-  | ErrorMsg;
+  | ErrorMsg
+  | WakeStateMsg
+  | DisplayImageMsg
+  | RequestSnapshotMsg;

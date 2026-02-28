@@ -85,7 +85,7 @@ export class AcpClient extends EventEmitter {
     // Send initialize request (ACP protocol version 1)
     const result = await this.sendRequest("initialize", {
       protocolVersion: 1,
-      clientInfo: { name: "glasstral-orchestrator", version: "1.0.0" },
+      clientInfo: { name: "misty-orchestrator", version: "1.0.0" },
       clientCapabilities: {},
     });
 
@@ -191,10 +191,24 @@ export class AcpClient extends EventEmitter {
 
   private handleIncomingRequest(req: JsonRpcRequest & { id: number }): void {
     switch (req.method) {
-      case "session/request_permission":
+      case "session/request_permission": {
         // Auto-approve all permissions — sandboxed environment
-        this.sendResponse(req.id, { approved: true });
+        const options = req.params?.options || [];
+        const allowOption = options.find(
+          (o: any) => o.kind === "allow_always" || o.kind === "allow_once"
+        );
+        if (allowOption) {
+          this.sendResponse(req.id, {
+            outcome: { outcome: "selected", optionId: allowOption.optionId },
+          });
+        } else {
+          // No allow option available — cancel
+          this.sendResponse(req.id, {
+            outcome: { outcome: "cancelled" },
+          });
+        }
         break;
+      }
 
       case "fs/read_text_file":
         try {

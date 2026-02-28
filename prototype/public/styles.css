@@ -107,13 +107,13 @@ body {
   color: #aaa;
 }
 
-/* Glasstral / orchestrator — blue */
-.io-line.source-glasstral {
+/* Misty / orchestrator — blue */
+.io-line.source-misty {
   color: rgba(130, 180, 255, 0.95);
   border-left: 2px solid rgba(100, 160, 255, 0.5);
   padding-left: 10px;
 }
-.io-line.source-glasstral .io-source {
+.io-line.source-misty .io-source {
   color: rgba(100, 160, 255, 0.8);
 }
 
@@ -143,6 +143,28 @@ body {
   color: rgba(255, 255, 255, 0.4);
 }
 
+/* Image display in IO panel */
+.io-image-line {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.io-image {
+  max-width: 100%;
+  max-height: 400px;
+  border-radius: 6px;
+  margin-top: 6px;
+  border: 1px solid rgba(130, 180, 255, 0.3);
+}
+
+.io-image-caption {
+  font-size: 11px;
+  color: rgba(130, 180, 255, 0.6);
+  margin-top: 4px;
+  font-style: italic;
+}
+
 /* Loading dots */
 .loading-dots span {
   animation: dot-pulse 1.4s infinite;
@@ -158,30 +180,46 @@ body {
   40% { opacity: 1; }
 }
 
-/* Silence countdown bar */
-#silence-countdown {
-  margin-top: 8px;
-  height: 3px;
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 2px;
-  overflow: hidden;
+/* Wake word indicator */
+#wake-indicator {
+  position: absolute;
+  top: 16px;
+  right: 120px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.5);
+  padding: 6px 12px;
+  border-radius: 20px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  transition: background 0.3s;
 }
 
-#silence-countdown.hidden {
-  display: none;
+.wake-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #555;
+  transition: background 0.3s, box-shadow 0.3s;
 }
 
-#silence-countdown-bar {
-  height: 100%;
-  width: 100%;
-  background: rgba(100, 160, 255, 0.7);
-  border-radius: 2px;
-  transform-origin: left;
+#wake-indicator.awake .wake-dot {
+  background: #82b4ff;
+  box-shadow: 0 0 8px #82b4ff;
 }
 
-@keyframes countdown-shrink {
-  from { transform: scaleX(1); }
-  to { transform: scaleX(0); }
+#wake-indicator.awake .wake-label {
+  color: #82b4ff;
+}
+
+#wake-indicator.asleep .wake-dot {
+  background: #555;
+}
+
+#wake-indicator.asleep .wake-label {
+  color: #777;
 }
 
 /* Error display */

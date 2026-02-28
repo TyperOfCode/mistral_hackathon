@@ -41,9 +41,40 @@ const MIME: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
+// Sandbox directory (for serving agent-created files like images)
+const SANDBOX_DIR = path.join(__dirname, "sandbox");
+
 // Static file server
 const server = http.createServer((req, res) => {
   const safePath = req.url!.split("?")[0]; // strip query string
+
+  // Serve files from sandbox directory (e.g. images created by agents)
+  if (safePath.startsWith("/sandbox/")) {
+    const relativePath = safePath.slice("/sandbox/".length);
+    const filePath = path.join(SANDBOX_DIR, relativePath);
+
+    // Prevent directory traversal
+    if (!filePath.startsWith(SANDBOX_DIR)) {
+      res.writeHead(403);
+      res.end("Forbidden");
+      return;
+    }
+
+    const ext = path.extname(filePath);
+    const contentType = MIME[ext] || "application/octet-stream";
+
+    fs.readFile(filePath, (err, data) => {
+      if (err) {
+        res.writeHead(err.code === "ENOENT" ? 404 : 500);
+        res.end(err.code === "ENOENT" ? "Not found" : "Server error");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": contentType });
+      res.end(data);
+    });
+    return;
+  }
+
   let filePath = path.join(__dirname, "public", safePath === "/" ? "index.html" : safePath);
 
   const ext = path.extname(filePath);
@@ -87,5 +118,5 @@ wss.on("connection", (ws: WebSocket) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`\n  Glasstral server running at http://localhost:${PORT}\n`);
+  console.log(`\n  Misty server running at http://localhost:${PORT}\n`);
 });

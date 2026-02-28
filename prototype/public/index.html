@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Glasstral</title>
+  <title>Misty</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -14,12 +14,15 @@
       <span class="mic-label">MIC</span>
     </div>
 
+    <!-- Wake state indicator -->
+    <div id="wake-indicator" class="asleep">
+      <div class="wake-dot"></div>
+      <span class="wake-label">MISTY</span>
+    </div>
+
     <!-- Single IO panel -->
     <div id="io-panel">
       <div id="io-lines"></div>
-      <div id="silence-countdown" class="hidden">
-        <div id="silence-countdown-bar"></div>
-      </div>
     </div>
 
     <!-- Error display -->

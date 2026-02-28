@@ -1,4 +1,4 @@
-// Glasstral — client-side app
+// Misty — client-side app
 // Single IO panel: user speech + orchestrator responses + agent output in one stream
 
 (function () {
@@ -8,10 +8,13 @@
   let ws = null;
   let audioCtx = null;
   let micStream = null;
+  let videoStream = null;
+  let videoEl = null;
   let errorTimeout = null;
 
   // IO lines — unified stream
-  let ioLines = []; // { source, text, ts }
+  // Each entry: { source, text, ts } or { source, text, ts, image: { url, alt } }
+  let ioLines = [];
   const MAX_IO_LINES = 200;
 
   // Transcript state
@@ -19,9 +22,7 @@
 
   // Silence detection state (client-side)
   const SILENCE_DELAY_MS = 1000;
-  const COUNTDOWN_SHOW_MS = 500;
   let silenceTimer = null;
-  let silenceShowTimer = null;
 
   // Track unsent user transcript segments
   let unsentTexts = [];
@@ -31,8 +32,7 @@
   const ioPanel = document.getElementById("io-panel");
   const ioLinesEl = document.getElementById("io-lines");
   const errorDisplay = document.getElementById("error-display");
-  const silenceCountdown = document.getElementById("silence-countdown");
-  const silenceCountdownBar = document.getElementById("silence-countdown-bar");
+  const wakeIndicator = document.getElementById("wake-indicator");
 
   // --- Audio Capture ---
   async function initAudio() {
@@ -147,10 +147,24 @@
       case "io_line":
         handleIoLine(msg);
         break;
+      case "display_image":
+        handleDisplayImage(msg);
+        break;
+      case "request_snapshot":
+        handleRequestSnapshot(msg);
+        break;
+      case "wake_state":
+        handleWakeState(msg);
+        break;
       case "error":
         showError(msg.text);
         break;
     }
+  }
+
+  // --- Wake state ---
+  function handleWakeState(msg) {
+    wakeIndicator.className = msg.awake ? "awake" : "asleep";
   }
 
   // --- IO Line handling ---
@@ -158,12 +172,19 @@
     appendIoLine(msg.source, msg.text);
   }
 
-  function appendIoLine(source, text) {
-    ioLines.push({ source, text, ts: Date.now() });
+  function appendIoLine(source, text, extra) {
+    const entry = { source, text, ts: Date.now() };
+    if (extra) Object.assign(entry, extra);
+    ioLines.push(entry);
     if (ioLines.length > MAX_IO_LINES) {
       ioLines = ioLines.slice(-MAX_IO_LINES);
     }
     renderIoLines();
+  }
+
+  // --- Display image handling ---
+  function handleDisplayImage(msg) {
+    appendIoLine("misty", msg.alt || "Image", { image: { url: msg.url, alt: msg.alt || "" } });
   }
 
   // --- Transcription ---
@@ -184,28 +205,13 @@
 
   function resetSilenceTimer() {
     clearTimeout(silenceTimer);
-    clearTimeout(silenceShowTimer);
-    silenceCountdown.classList.add("hidden");
-    silenceCountdownBar.style.animation = "none";
-
-    const remainingMs = SILENCE_DELAY_MS - COUNTDOWN_SHOW_MS;
-
-    silenceShowTimer = setTimeout(() => {
-      silenceCountdown.classList.remove("hidden");
-      void silenceCountdownBar.offsetWidth;
-      silenceCountdownBar.style.animation = `countdown-shrink ${remainingMs}ms linear forwards`;
-    }, COUNTDOWN_SHOW_MS);
-
     silenceTimer = setTimeout(() => {
       sendBuffered();
     }, SILENCE_DELAY_MS);
   }
 
   function sendBuffered() {
-    clearTimeout(silenceShowTimer);
     clearTimeout(silenceTimer);
-    silenceCountdown.classList.add("hidden");
-    silenceCountdownBar.style.animation = "none";
 
     // Collect unsent texts + current partial buffer
     const parts = [...unsentTexts];
@@ -233,7 +239,11 @@
 
     for (const line of ioLines) {
       const sourceClass = "source-" + line.source.replace(/:/g, "-");
-      html += `<div class="io-line ${sourceClass}"><span class="io-source">${escapeHtml(line.source)}</span>${escapeHtml(line.text)}</div>`;
+      if (line.image) {
+        html += `<div class="io-line ${sourceClass} io-image-line"><span class="io-source">${escapeHtml(line.source)}</span><img src="${escapeHtml(line.image.url)}" alt="${escapeHtml(line.image.alt)}" class="io-image" loading="lazy" /><span class="io-image-caption">${escapeHtml(line.image.alt)}</span></div>`;
+      } else {
+        html += `<div class="io-line ${sourceClass}"><span class="io-source">${escapeHtml(line.source)}</span>${escapeHtml(line.text)}</div>`;
+      }
     }
 
     // Show unsent transcript lines
@@ -267,10 +277,52 @@
     return div.innerHTML;
   }
 
+  // --- Webcam ---
+  async function initWebcam() {
+    try {
+      videoStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+      videoEl = document.createElement("video");
+      videoEl.srcObject = videoStream;
+      videoEl.setAttribute("playsinline", "");
+      videoEl.muted = true;
+      await videoEl.play();
+      console.log("Webcam initialized");
+    } catch (err) {
+      console.warn("Webcam not available:", err.message);
+    }
+  }
+
+  function handleRequestSnapshot(msg) {
+    if (!videoEl || !videoStream) {
+      // No webcam — send error back as empty data
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "snapshot_data", id: msg.id, data: "" }));
+      }
+      return;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = videoEl.videoWidth;
+    canvas.height = videoEl.videoHeight;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(videoEl, 0, 0);
+
+    // Convert to JPEG base64 (strip the data:image/jpeg;base64, prefix)
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    const base64 = dataUrl.split(",")[1];
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "snapshot_data", id: msg.id, data: base64 }));
+    }
+  }
+
   // --- Init ---
   async function init() {
     connectWS();
     await initAudio();
+    await initWebcam();
   }
 
   init();
