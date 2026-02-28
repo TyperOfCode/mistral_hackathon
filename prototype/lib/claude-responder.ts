@@ -6,22 +6,38 @@ import { fileURLToPath } from "url";
 export class ClaudeResponder extends EventEmitter {
   private proc: ChildProcess | null = null;
   private emittedLength: number = 0;
+  private history: { role: "user" | "assistant"; text: string }[] = [];
+  private currentResponse: string = "";
 
   send(prompt: string): void {
     this.abort();
 
+    // Append user message to history
+    this.history.push({ role: "user", text: prompt });
+
     this.emittedLength = 0;
+    this.currentResponse = "";
     const __dirname = path.dirname(fileURLToPath(import.meta.url));
     const sandboxDir = path.resolve(__dirname, "..", "sandbox");
-    const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
-    console.log("[claude-responder] spawning: claude", args.map(a => a.length > 60 ? a.slice(0, 60) + "..." : a).join(" "));
+
+    // Build full conversation as a single prompt with history
+    const fullPrompt = this.buildPrompt();
+
+    const args = ["-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"];
+    console.log("[claude-responder] spawning: claude", args.join(" "));
     console.log("[claude-responder] cwd:", sandboxDir);
+    console.log("[claude-responder] history:", this.history.length, "messages");
+    console.log("[claude-responder] full prompt (" + fullPrompt.length + " chars):", fullPrompt.slice(0, 200));
     const proc = spawn(
       "claude",
       args,
-      { stdio: ["ignore", "pipe", "pipe"], shell: true, cwd: sandboxDir }
+      { stdio: ["pipe", "pipe", "pipe"], shell: true, cwd: sandboxDir }
     );
     this.proc = proc;
+
+    // Pipe prompt via stdin to avoid shell escaping issues
+    proc.stdin!.write(fullPrompt);
+    proc.stdin!.end();
 
     console.log("[claude-responder] process spawned, pid:", proc.pid);
     this.emit("start");
@@ -62,6 +78,11 @@ export class ClaudeResponder extends EventEmitter {
       }
       this.proc = null;
       if (code === 0) {
+        // Save assistant response to history
+        if (this.currentResponse.length > 0) {
+          this.history.push({ role: "assistant", text: this.currentResponse });
+          console.log("[claude-responder] saved assistant response to history (" + this.currentResponse.length + " chars), total messages:", this.history.length);
+        }
         console.log("[claude-responder] emitting 'done'");
         this.emit("done");
       } else {
@@ -88,6 +109,22 @@ export class ClaudeResponder extends EventEmitter {
     }
   }
 
+  private buildPrompt(): string {
+    if (this.history.length <= 1) {
+      // Just the current user message, no prior history
+      return this.history[this.history.length - 1].text;
+    }
+
+    // Build conversation transcript so Claude has full context
+    let prompt = "Here is our conversation so far:\n\n";
+    for (const msg of this.history) {
+      const label = msg.role === "user" ? "User" : "Assistant";
+      prompt += `${label}: ${msg.text}\n\n`;
+    }
+    prompt += "Please respond to the latest user message above. Continue the conversation naturally.";
+    return prompt;
+  }
+
   private handleEvent(obj: any): void {
     console.log("[claude-responder] handleEvent type=" + obj.type);
 
@@ -103,6 +140,7 @@ export class ClaudeResponder extends EventEmitter {
       if (fullText.length > this.emittedLength) {
         const delta = fullText.slice(this.emittedLength);
         this.emittedLength = fullText.length;
+        this.currentResponse = fullText;
         console.log("[claude-responder] emitting delta (" + delta.length + " chars):", JSON.stringify(delta).slice(0, 120));
         this.emit("delta", delta);
       } else {
@@ -117,6 +155,7 @@ export class ClaudeResponder extends EventEmitter {
       if (this.emittedLength === 0 && resultText.length > 0) {
         console.log("[claude-responder] emitting result text as delta (" + resultText.length + " chars)");
         this.emittedLength = resultText.length;
+        this.currentResponse = resultText;
         this.emit("delta", resultText);
       } else {
         console.log("[claude-responder] result event, already emitted " + this.emittedLength + " chars, skipping");

@@ -21,6 +21,7 @@
 
   // Claude response state
   let claudeResponseText = "";
+  let claudeLineIndex = -1; // index into transcriptLines for current streaming response
 
   // Silence detection state (client-side)
   const SILENCE_DELAY_MS = 1000;
@@ -41,9 +42,6 @@
   const agentTerminalOutput = document.getElementById("agent-terminal-output");
   const agentList = document.getElementById("agent-list");
   const errorDisplay = document.getElementById("error-display");
-  const claudePanel = document.getElementById("claude-response-panel");
-  const claudeTextEl = document.getElementById("claude-response-text");
-  const claudeHeaderEl = document.getElementById("claude-response-header");
   const silenceCountdown = document.getElementById("silence-countdown");
   const silenceCountdownBar = document.getElementById("silence-countdown-bar");
 
@@ -226,41 +224,54 @@
     }
   }
 
-  // --- Claude Response ---
+  // --- Claude Response (inline in transcript) ---
   function handleClaudeStatus(msg) {
     console.log("[app] handleClaudeStatus:", msg.status, msg.prompt ? `prompt="${msg.prompt.slice(0,60)}"` : "", msg.error || "");
     switch (msg.status) {
       case "started":
         cancelSilenceTimer();
         claudeResponseText = "";
-        claudeTextEl.textContent = "";
-        claudePanel.classList.remove("hidden");
-        const label = msg.prompt && msg.prompt.length > 60
-          ? msg.prompt.slice(0, 60) + "..."
-          : (msg.prompt || "Claude");
-        claudeHeaderEl.textContent = label;
-        console.log("[app] claude panel shown, header:", label);
+        // Add a new assistant line with loading state
+        transcriptLines.push({ text: "", ts: Date.now(), sent: true, role: "assistant", loading: true });
+        claudeLineIndex = transcriptLines.length - 1;
+        if (transcriptLines.length > MAX_LINES) {
+          const removed = transcriptLines.length - MAX_LINES;
+          transcriptLines = transcriptLines.slice(-MAX_LINES);
+          claudeLineIndex = Math.max(0, claudeLineIndex - removed);
+        }
+        renderTranscript();
         break;
       case "done":
         console.log("[app] claude response done, total length:", claudeResponseText.length);
+        claudeLineIndex = -1;
         break;
       case "error":
         console.error("[app] claude error:", msg.error);
-        claudeResponseText += "\n[error: " + (msg.error || "unknown") + "]";
-        claudeTextEl.textContent = claudeResponseText;
+        if (claudeLineIndex >= 0 && claudeLineIndex < transcriptLines.length) {
+          transcriptLines[claudeLineIndex].text += "\n[error: " + (msg.error || "unknown") + "]";
+        }
+        claudeLineIndex = -1;
+        renderTranscript();
         break;
       case "aborted":
         console.log("[app] claude aborted");
-        claudeResponseText += "\n[aborted]";
-        claudeTextEl.textContent = claudeResponseText;
+        if (claudeLineIndex >= 0 && claudeLineIndex < transcriptLines.length) {
+          transcriptLines[claudeLineIndex].text += " [aborted]";
+        }
+        claudeLineIndex = -1;
+        renderTranscript();
         break;
     }
   }
 
   function handleClaudeDelta(msg) {
     claudeResponseText += msg.text;
-    claudeTextEl.textContent = claudeResponseText;
-    claudePanel.scrollTop = claudePanel.scrollHeight;
+    if (claudeLineIndex >= 0 && claudeLineIndex < transcriptLines.length) {
+      transcriptLines[claudeLineIndex].text = claudeResponseText;
+      transcriptLines[claudeLineIndex].ts = Date.now();
+      transcriptLines[claudeLineIndex].loading = false;
+      renderTranscript();
+    }
   }
 
   // --- Transcription ---
@@ -368,7 +379,12 @@
     for (const line of transcriptLines) {
       const fading = (now - line.ts > FADE_AFTER_MS) ? " fading" : "";
       const unsent = line.sent ? "" : " unsent";
-      html += `<div class="transcript-line${fading}${unsent}">${escapeHtml(line.text)}</div>`;
+      const assistant = line.role === "assistant" ? " assistant" : "";
+      if (line.role === "assistant" && line.loading) {
+        html += `<div class="transcript-line assistant"><span class="loading-dots"><span>.</span><span>.</span><span>.</span></span></div>`;
+      } else {
+        html += `<div class="transcript-line${fading}${unsent}${assistant}">${escapeHtml(line.text)}</div>`;
+      }
     }
 
     // Show current partial buffer as in-progress line
