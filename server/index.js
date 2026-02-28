@@ -27,13 +27,15 @@ wss.on("connection", (ws) => {
         if (msg.role === "sender") {
           role = "sender";
           senders.add(ws);
+          clearTimeout(handshakeTimer);
           console.log(`Sender connected (total senders: ${senders.size})`);
         } else if (msg.role === "viewer") {
           role = "viewer";
           viewers.add(ws);
+          clearTimeout(handshakeTimer);
           console.log(`Viewer connected (total viewers: ${viewers.size})`);
         }
-        clearTimeout(handshakeTimer);
+        // Invalid roles: handshake timer stays active → connection terminated after timeout
       } catch {
         // Ignore malformed first message
       }

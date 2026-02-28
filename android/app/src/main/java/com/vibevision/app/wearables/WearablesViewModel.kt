@@ -40,6 +40,8 @@ class WearablesViewModel : ViewModel() {
                         error = null
                     ) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(
                     isScanning = false,

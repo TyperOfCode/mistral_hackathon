@@ -2,6 +2,7 @@ package com.vibevision.app.stream
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.meta.wearable.dat.core.selectors.DeviceSelector
 import kotlinx.coroutines.flow.StateFlow
 
@@ -16,7 +17,7 @@ class StreamViewModel(
     private val deviceSelector: DeviceSelector
 ) : AndroidViewModel(application) {
 
-    private val streamService = StreamService(application, deviceSelector)
+    private val streamService = StreamService(application, deviceSelector, viewModelScope)
 
     val state: StateFlow<StreamState> = streamService.state
 

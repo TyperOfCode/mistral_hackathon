@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
+import android.util.Log
 import com.meta.wearable.dat.camera.startStreamSession
 import com.meta.wearable.dat.camera.StreamSession
 import com.meta.wearable.dat.camera.types.StreamConfiguration
@@ -12,10 +13,11 @@ import com.meta.wearable.dat.camera.types.VideoFrame
 import com.meta.wearable.dat.camera.types.VideoQuality
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.selectors.DeviceSelector
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,20 +28,19 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import okio.ByteString.Companion.toByteString
+import okio.ByteString
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
 class StreamService(
     private val context: Context,
-    private val deviceSelector: DeviceSelector
+    private val deviceSelector: DeviceSelector,
+    private val scope: CoroutineScope
 ) {
 
     private val _state = MutableStateFlow(StreamState())
     val state: StateFlow<StreamState> = _state.asStateFlow()
 
-    private val supervisorJob = SupervisorJob()
-    private val scope = CoroutineScope(Dispatchers.IO + supervisorJob)
     private var streamJob: Job? = null
     private var webSocket: WebSocket? = null
     private var streamSession: StreamSession? = null
@@ -47,16 +48,11 @@ class StreamService(
     // Reusable buffers to reduce GC pressure at 24fps
     private var i420Buffer: ByteArray? = null
     private var nv21Buffer: ByteArray? = null
-    private val jpegStream = ByteArrayOutputStream(65536)
+    private val jpegStream = ExposedByteArrayOutputStream(65536)
 
     // Throttle UI updates to ~2x/sec instead of 24x/sec
     private var localFrameCount = 0L
     private var lastUiUpdateMs = 0L
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MINUTES)
-        .build()
 
     fun start(serverUrl: String) {
         if (_state.value.isStreaming) return
@@ -118,21 +114,37 @@ class StreamService(
                     }
                 }
 
-                session.videoStream.collect { frame ->
-                    if (!_state.value.isStreaming) return@collect
+                // Conflated channel: keeps only the latest frame, drops old ones
+                // when encoding falls behind the SDK's frame rate
+                val frameChannel = Channel<VideoFrame>(Channel.CONFLATED)
 
-                    val jpeg = convertFrameToJpeg(frame)
+                // Producer: collect frames into channel (never blocks SDK)
+                launch {
+                    session.videoStream.collect { frame ->
+                        frameChannel.trySend(frame)
+                    }
+                }
 
-                    if (jpeg != null) {
-                        webSocket?.send(jpeg.toByteString())
-                        localFrameCount++
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiUpdateMs > 500) {
-                            lastUiUpdateMs = now
-                            _state.update { it.copy(frameCount = localFrameCount) }
+                // Consumer: encode and send at its own pace
+                launch(Dispatchers.Default) {
+                    for (frame in frameChannel) {
+                        if (!_state.value.isStreaming) continue
+
+                        val jpeg = convertFrameToJpeg(frame)
+
+                        if (jpeg != null) {
+                            webSocket?.send(jpeg)
+                            localFrameCount++
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiUpdateMs > 500) {
+                                lastUiUpdateMs = now
+                                _state.update { it.copy(frameCount = localFrameCount) }
+                            }
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(
                     isStreaming = false,
@@ -142,7 +154,11 @@ class StreamService(
         }
     }
 
-    private fun convertFrameToJpeg(frame: VideoFrame): ByteArray? {
+    private fun convertFrameToJpeg(frame: VideoFrame): ByteString? {
+        if (frame.width <= 0 || frame.height <= 0) {
+            Log.w(TAG, "Invalid frame dimensions: ${frame.width}x${frame.height}")
+            return null
+        }
         return try {
             val buffer = frame.buffer
             val needed = buffer.remaining()
@@ -173,8 +189,10 @@ class StreamService(
             val yuvImage = YuvImage(nv21, ImageFormat.NV21, frame.width, frame.height, null)
             jpegStream.reset()
             yuvImage.compressToJpeg(Rect(0, 0, frame.width, frame.height), 50, jpegStream)
-            jpegStream.toByteArray()
+            // Return ByteString directly from internal buffer — avoids toByteArray() + toByteString() double-copy
+            ByteString.of(jpegStream.rawBuffer(), 0, jpegStream.rawCount())
         } catch (e: Exception) {
+            Log.w(TAG, "Frame conversion failed", e)
             null
         }
     }
@@ -191,7 +209,20 @@ class StreamService(
 
     fun destroy() {
         stop()
-        supervisorJob.cancel()
-        runCatching { client.dispatcher.executorService.shutdown() }
     }
+
+    companion object {
+        private const val TAG = "StreamService"
+
+        val client: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MINUTES)
+            .build()
+    }
+}
+
+/** Exposes ByteArrayOutputStream's internal buffer to avoid copying on every frame. */
+class ExposedByteArrayOutputStream(size: Int) : ByteArrayOutputStream(size) {
+    fun rawBuffer(): ByteArray = buf
+    fun rawCount(): Int = count
 }
