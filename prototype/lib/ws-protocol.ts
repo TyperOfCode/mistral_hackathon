@@ -1,17 +1,15 @@
-import type { Project } from "./project-registry.js";
-
 // Browser -> Server
 export type AudioDataMsg = {
   type: "audio_data";
   audio: string; // base64 PCM 16-bit 16kHz mono
 };
 
-export type SendToClaudeMsg = {
-  type: "send_to_claude";
+export type SendTextMsg = {
+  type: "send_text";
   text: string;
 };
 
-export type ClientMsg = AudioDataMsg | SendToClaudeMsg;
+export type ClientMsg = AudioDataMsg | SendTextMsg;
 
 // Server -> Browser
 export type TranscriptionMsg = {
@@ -20,39 +18,10 @@ export type TranscriptionMsg = {
   text: string;
 };
 
-export type AgentOutputMsg = {
-  type: "agent_output";
-  agentId: string;
-  line: string;
-};
-
-export type AgentToolUseMsg = {
-  type: "agent_tool_use";
-  agentId: string;
-  toolName: string;
-  toolInput: string;
-};
-
-export type AgentStatusMsg = {
-  type: "agent_status";
-  agentId: string;
-  status: "spawned" | "running" | "completed" | "errored";
-  task?: string;
-};
-
-export type OrchestratorMsg = {
-  type: "orchestrator_message";
+export type IoLineMsg = {
+  type: "io_line";
+  source: string; // e.g. "glasstral", "agent:frontend", "system"
   text: string;
-};
-
-export type ProjectCreatedMsg = {
-  type: "project_created";
-  project: Project;
-};
-
-export type ProjectListMsg = {
-  type: "project_list";
-  projects: Project[];
 };
 
 export type ErrorMsg = {
@@ -62,10 +31,5 @@ export type ErrorMsg = {
 
 export type ServerMsg =
   | TranscriptionMsg
-  | AgentOutputMsg
-  | AgentToolUseMsg
-  | AgentStatusMsg
-  | OrchestratorMsg
-  | ProjectCreatedMsg
-  | ProjectListMsg
+  | IoLineMsg
   | ErrorMsg;

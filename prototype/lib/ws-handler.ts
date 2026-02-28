@@ -1,15 +1,13 @@
 import WebSocket from "ws";
 import { VoxtralClient } from "./voxtral-client.js";
 import { Orchestrator } from "./orchestrator.js";
-import { AgentManager } from "./agent-manager.js";
-import { listProjects } from "./project-registry.js";
+import { MessageQueue } from "./message-queue.js";
 import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
 
 export function handleConnection(ws: WebSocket, apiKey: string): void {
   console.log("[ws-handler] new connection");
 
-  const agentManager = new AgentManager();
-  let activeAgentId: string | null = null;
+  const queue = new MessageQueue();
 
   const send = (msg: ServerMsg) => {
     if (ws.readyState === WebSocket.OPEN) {
@@ -17,40 +15,13 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     }
   };
 
-  // Send current project list on connect
-  send({ type: "project_list", projects: listProjects() });
-
-  // --- Agent Manager events ---
-  agentManager.on("output", (agentId: string, line: string) => {
-    send({ type: "agent_output", agentId, line });
-  });
-
-  agentManager.on(
-    "tool_use",
-    (agentId: string, toolName: string, toolInput: string) => {
-      send({ type: "agent_tool_use", agentId, toolName, toolInput });
-    }
-  );
-
-  agentManager.on("status", (agentId: string, status: any, task: string) => {
-    send({ type: "agent_status", agentId, status, task });
-  });
-
   // --- Orchestrator ---
-  const orchestrator = new Orchestrator(apiKey, agentManager, {
-    onText: (text) => {
-      send({ type: "orchestrator_message", text });
+  const orchestrator = new Orchestrator(apiKey, queue, {
+    onText: (_text) => {
+      // TTS placeholder — display is handled by onIoLine
     },
-    onSpawnAgent: (agentId, task) => {
-      activeAgentId = agentId;
-      send({ type: "orchestrator_message", text: `Spawning agent ${agentId}: ${task}` });
-    },
-    onSwitchAgent: (agentId) => {
-      activeAgentId = agentId;
-      send({ type: "orchestrator_message", text: `Switched to agent ${agentId}` });
-    },
-    onProjectCreated: (project) => {
-      send({ type: "project_created", project });
+    onIoLine: (source, text) => {
+      send({ type: "io_line", source, text });
     },
     onError: (err) => {
       send({ type: "error", text: err.message });
@@ -64,7 +35,7 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     send({ type: "transcription", kind: data.kind, text: data.text });
 
     if (data.kind === "final" && data.text.trim().length > 0) {
-      orchestrator.handleTranscription(data.text.trim());
+      orchestrator.enqueue("user", data.text.trim());
     }
   });
 
@@ -92,9 +63,9 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
         case "audio_data":
           voxtral.sendAudio(msg.audio);
           break;
-        case "send_to_claude":
+        case "send_text":
           if (msg.text && msg.text.trim().length > 0) {
-            orchestrator.handleTranscription(msg.text.trim());
+            orchestrator.enqueue("user", msg.text.trim());
           }
           break;
         default:
@@ -109,6 +80,6 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
   ws.on("close", () => {
     console.log("[ws-handler] connection closed");
     voxtral.close();
-    agentManager.killAll();
+    orchestrator.closeAll();
   });
 }

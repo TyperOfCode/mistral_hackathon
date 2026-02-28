@@ -5,23 +5,10 @@
 }
 
 body {
-  background: #000;
+  background: #111;
   overflow: hidden;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   color: #fff;
-}
-
-#webcam {
-  display: none;
-}
-
-#canvas {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  object-fit: cover;
 }
 
 /* HUD overlay */
@@ -31,28 +18,7 @@ body {
   left: 0;
   width: 100vw;
   height: 100vh;
-  pointer-events: none;
   z-index: 10;
-}
-
-/* Orchestrator bar */
-#orchestrator-bar {
-  position: absolute;
-  top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: rgba(0, 0, 0, 0.7);
-  padding: 8px 20px;
-  border-radius: 8px;
-  font-size: 14px;
-  max-width: 600px;
-  text-align: center;
-  transition: opacity 0.5s;
-}
-
-#orchestrator-bar.hidden {
-  opacity: 0;
-  pointer-events: none;
 }
 
 /* Mic indicator */
@@ -88,14 +54,14 @@ body {
   background: #f44;
 }
 
-/* Transcript panel (top-left quarter) */
-#transcript-panel {
+/* IO panel — full height, left-aligned */
+#io-panel {
   position: absolute;
   top: 16px;
   left: 16px;
-  width: 40%;
-  max-width: 520px;
-  max-height: 45vh;
+  width: 50%;
+  max-width: 700px;
+  bottom: 16px;
   overflow-y: auto;
   scrollbar-width: none;
   background: rgba(0, 0, 0, 0.55);
@@ -103,44 +69,81 @@ body {
   padding: 12px 16px;
 }
 
-#transcript-panel::-webkit-scrollbar {
+#io-panel::-webkit-scrollbar {
   display: none;
 }
 
-#transcript-lines {
+#io-lines {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
-.transcript-line {
-  font-size: 15px;
+/* IO line base */
+.io-line {
+  font-size: 13px;
   line-height: 1.45;
-  color: #fff;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
-  transition: color 0.3s, opacity 0.6s;
-}
-
-.transcript-line.unsent {
-  color: rgba(255, 255, 255, 0.4);
-}
-
-.transcript-line.fading {
-  opacity: 0.35;
-}
-
-.transcript-line.partial {
-  color: rgba(255, 255, 255, 0.6);
-}
-
-.transcript-line.assistant {
-  color: rgba(130, 180, 255, 0.95);
-  border-left: 2px solid rgba(100, 160, 255, 0.5);
-  padding-left: 10px;
+  padding: 3px 8px;
+  border-radius: 4px;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
+/* Source label */
+.io-source {
+  font-size: 10px;
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-right: 6px;
+  opacity: 0.7;
+}
+
+/* User lines — white */
+.io-line.source-user {
+  color: #fff;
+}
+.io-line.source-user .io-source {
+  color: #aaa;
+}
+
+/* Glasstral / orchestrator — blue */
+.io-line.source-glasstral {
+  color: rgba(130, 180, 255, 0.95);
+  border-left: 2px solid rgba(100, 160, 255, 0.5);
+  padding-left: 10px;
+}
+.io-line.source-glasstral .io-source {
+  color: rgba(100, 160, 255, 0.8);
+}
+
+/* Agent lines — green */
+.io-line[class*="source-agent"] {
+  color: rgba(130, 230, 160, 0.9);
+}
+.io-line[class*="source-agent"] .io-source {
+  color: rgba(100, 200, 140, 0.8);
+}
+
+/* System lines — gray */
+.io-line.source-system {
+  color: rgba(180, 180, 180, 0.7);
+  font-style: italic;
+}
+.io-line.source-system .io-source {
+  color: rgba(150, 150, 150, 0.6);
+}
+
+/* Transcription (partial/unsent) */
+.io-line.partial {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.io-line.unsent {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+/* Loading dots */
 .loading-dots span {
   animation: dot-pulse 1.4s infinite;
   opacity: 0.2;
@@ -179,106 +182,6 @@ body {
 @keyframes countdown-shrink {
   from { transform: scaleX(1); }
   to { transform: scaleX(0); }
-}
-
-/* Agent terminal */
-#agent-terminal {
-  position: absolute;
-  top: 60px;
-  right: 16px;
-  width: 45%;
-  max-width: 700px;
-  bottom: 100px;
-  background: rgba(0, 0, 0, 0.75);
-  border-radius: 8px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-#agent-terminal.hidden {
-  display: none;
-}
-
-#agent-terminal-header {
-  padding: 8px 12px;
-  font-size: 12px;
-  color: #aaa;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  flex-shrink: 0;
-}
-
-#agent-terminal-output {
-  padding: 8px 12px;
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-y: auto;
-  flex: 1;
-  white-space: pre-wrap;
-  word-break: break-all;
-  color: #ddd;
-}
-
-/* Agent list */
-#agent-list {
-  position: absolute;
-  bottom: 16px;
-  left: 16px;
-  width: 250px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.agent-card {
-  background: rgba(0, 0, 0, 0.6);
-  padding: 8px 12px;
-  border-radius: 6px;
-  font-size: 12px;
-  cursor: pointer;
-  pointer-events: auto;
-  transition: background 0.2s;
-}
-
-.agent-card:hover {
-  background: rgba(0, 0, 0, 0.8);
-}
-
-.agent-card-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 2px;
-}
-
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.status-dot.spawned { background: #ff0; }
-.status-dot.running { background: #4f4; animation: pulse 1s infinite; }
-.status-dot.completed { background: #4af; }
-.status-dot.errored { background: #f44; }
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
-}
-
-.agent-card-id {
-  color: #aaa;
-  font-size: 10px;
-}
-
-.agent-card-task {
-  color: #ccc;
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Error display */
