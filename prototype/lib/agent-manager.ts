@@ -1,6 +1,7 @@
 import { spawn, ChildProcess } from "child_process";
 import { randomUUID } from "crypto";
 import { EventEmitter } from "events";
+import path from "path";
 import { createInterface } from "readline";
 
 export type AgentStatus = "spawned" | "running" | "completed" | "errored";
@@ -23,6 +24,11 @@ export interface VibeMessage {
     function: { name: string; arguments: string };
   }>;
 }
+
+const VIBE_HOME = path.resolve(
+  path.dirname(new URL(import.meta.url).pathname),
+  "../../vibe-home"
+);
 
 export class AgentManager extends EventEmitter {
   private agents = new Map<
@@ -57,7 +63,7 @@ export class AgentManager extends EventEmitter {
 
     const proc = spawn("vibe", args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env },
+      env: { ...process.env, VIBE_HOME },
     });
 
     this.agents.set(id, { info, proc });
