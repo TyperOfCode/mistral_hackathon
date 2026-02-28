@@ -12,12 +12,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
-        <!-- Meta Wearables developer mode -->
         <meta-data
-            android:name="com.meta.wearable.developer_mode"
-            android:value="true" />
-        <meta-data
-            android:name="com.meta.wearable.application_id"
+            android:name="com.meta.wearable.mwdat.APPLICATION_ID"
             android:value="0" />
 
         <activity

@@ -9,11 +9,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.meta.wearable.dat.core.Wearables
+import com.meta.wearable.dat.core.types.Permission
+import com.meta.wearable.dat.core.types.PermissionStatus
+import com.vibevision.app.stream.StreamViewModel
+import com.vibevision.app.stream.StreamViewModelFactory
 import com.vibevision.app.ui.screens.HomeScreen
 import com.vibevision.app.ui.theme.VibeVisionTheme
-import com.vibevision.app.stream.StreamViewModel
 import com.vibevision.app.wearables.WearablesViewModel
+import kotlinx.coroutines.runBlocking
 
 class MainActivity : ComponentActivity() {
 
@@ -21,36 +27,74 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            showApp()
+            initSdkAndShow()
         }
     }
+
+    private val wearablePermissionLauncher = registerForActivityResult(
+        Wearables.RequestPermissionContract()
+    ) { result ->
+        val status = result.getOrDefault(PermissionStatus.Denied)
+        if (status == PermissionStatus.Granted) {
+            showApp()
+        } else {
+            showApp() // Show anyway, streaming will fail with error
+        }
+    }
+
+    private lateinit var wearablesViewModel: WearablesViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        wearablesViewModel = ViewModelProvider(this)[WearablesViewModel::class.java]
+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
             == PackageManager.PERMISSION_GRANTED
         ) {
-            showApp()
+            initSdkAndShow()
         } else {
             bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }
+
+    private fun initSdkAndShow() {
+        Wearables.initialize(this)
+        wearablesViewModel.startMonitoring()
+        requestWearablePermissionAndShow()
+    }
+
+    private fun requestWearablePermissionAndShow() {
+        val statusResult = Wearables.checkPermissionStatus(Permission.CAMERA)
+        val status = statusResult.getOrNull()
+
+        if (status == PermissionStatus.Granted) {
+            showApp()
+        } else {
+            wearablePermissionLauncher.launch(Permission.CAMERA)
         }
     }
 
     private fun showApp() {
         setContent {
             VibeVisionTheme {
-                val wearablesViewModel: WearablesViewModel = viewModel()
-                val streamViewModel: StreamViewModel = viewModel()
+                val streamViewModel: StreamViewModel = viewModel(
+                    factory = StreamViewModelFactory(
+                        application,
+                        wearablesViewModel.deviceSelector
+                    )
+                )
+                val wearablesState by wearablesViewModel.state.collectAsState()
                 val streamState by streamViewModel.state.collectAsState()
 
                 HomeScreen(
-                    wearablesViewModel = wearablesViewModel,
+                    wearablesState = wearablesState,
                     isStreaming = streamState.isStreaming,
                     frameCount = streamState.frameCount,
                     streamError = streamState.error,
                     onStartStreaming = { url -> streamViewModel.startStreaming(url) },
-                    onStopStreaming = { streamViewModel.stopStreaming() }
+                    onStopStreaming = { streamViewModel.stopStreaming() },
+                    onRegister = { Wearables.startRegistration(this@MainActivity) }
                 )
             }
         }

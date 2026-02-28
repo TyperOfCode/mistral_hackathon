@@ -1,13 +1,23 @@
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 8080;
-const wss = new WebSocketServer({ port: PORT });
+const MAX_BUFFER = 1024 * 1024; // 1 MB — drop frames for slow viewers
+const HANDSHAKE_TIMEOUT_MS = 5000;
+
+const wss = new WebSocketServer({ port: PORT, maxPayload: 512 * 1024 });
 
 const senders = new Set();
 const viewers = new Set();
 
 wss.on("connection", (ws) => {
   let role = null;
+
+  // Terminate connections that don't identify within timeout
+  const handshakeTimer = setTimeout(() => {
+    if (!role) {
+      ws.terminate();
+    }
+  }, HANDSHAKE_TIMEOUT_MS);
 
   ws.on("message", (data, isBinary) => {
     // First text message determines role
@@ -23,6 +33,7 @@ wss.on("connection", (ws) => {
           viewers.add(ws);
           console.log(`Viewer connected (total viewers: ${viewers.size})`);
         }
+        clearTimeout(handshakeTimer);
       } catch {
         // Ignore malformed first message
       }
@@ -32,7 +43,7 @@ wss.on("connection", (ws) => {
     // Binary frames from senders get relayed to all viewers
     if (role === "sender" && isBinary) {
       for (const viewer of viewers) {
-        if (viewer.readyState === 1) {
+        if (viewer.readyState === 1 && viewer.bufferedAmount < MAX_BUFFER) {
           viewer.send(data, { binary: true });
         }
       }
@@ -40,6 +51,7 @@ wss.on("connection", (ws) => {
   });
 
   ws.on("close", () => {
+    clearTimeout(handshakeTimer);
     if (role === "sender") {
       senders.delete(ws);
       console.log(`Sender disconnected (total senders: ${senders.size})`);
@@ -51,6 +63,9 @@ wss.on("connection", (ws) => {
 
   ws.on("error", (err) => {
     console.error(`WebSocket error (${role || "unknown"}):`, err.message);
+    if (role === "sender") senders.delete(ws);
+    else if (role === "viewer") viewers.delete(ws);
+    ws.terminate();
   });
 });
 

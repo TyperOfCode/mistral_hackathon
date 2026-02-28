@@ -14,10 +14,12 @@ dependencyResolutionManagement {
 
         // Meta Wearables SDK - GitHub Packages
         maven {
-            url = uri("https://maven.pkg.github.com/anthropic/meta-wearables-dat-android")
+            url = uri("https://maven.pkg.github.com/facebook/meta-wearables-dat-android")
             credentials {
-                username = providers.gradleProperty("github_user").orElse("").get()
-                password = providers.gradleProperty("github_token").orElse("").get()
+                username = ""
+                password = providers.gradleProperty("github_token").orElse(
+                    providers.environmentVariable("GITHUB_TOKEN")
+                ).getOrElse("")
             }
         }
     }

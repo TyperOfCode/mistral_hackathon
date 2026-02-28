@@ -1,11 +1,16 @@
 package com.vibevision.app.stream
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import com.meta.wearable.dat.core.selectors.DeviceSelector
 import kotlinx.coroutines.flow.StateFlow
 
-class StreamViewModel : ViewModel() {
+class StreamViewModel(
+    application: Application,
+    private val deviceSelector: DeviceSelector
+) : AndroidViewModel(application) {
 
-    private val streamService = StreamService()
+    private val streamService = StreamService(application, deviceSelector)
 
     val state: StateFlow<StreamState> = streamService.state
 

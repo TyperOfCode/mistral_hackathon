@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,18 +24,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.vibevision.app.wearables.WearablesViewModel
+import com.meta.wearable.dat.core.types.RegistrationState
+import com.vibevision.app.wearables.WearablesState
 
 @Composable
 fun HomeScreen(
-    wearablesViewModel: WearablesViewModel,
+    wearablesState: WearablesState,
     isStreaming: Boolean,
     frameCount: Long,
     streamError: String?,
     onStartStreaming: (serverUrl: String) -> Unit,
-    onStopStreaming: () -> Unit
+    onStopStreaming: () -> Unit,
+    onRegister: () -> Unit
 ) {
-    val wearablesState by wearablesViewModel.state.collectAsState()
     var serverUrl by remember { mutableStateOf("ws://10.0.2.2:8080") }
 
     Column(
@@ -54,13 +55,30 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(32.dp))
 
+        // Registration status
+        val needsRegistration = wearablesState.registrationState != null &&
+            wearablesState.registrationState != RegistrationState.Registered
+
+        if (needsRegistration) {
+            Text(
+                text = "Not registered with Meta AI app",
+                color = Color(0xFFFACC15),
+                fontSize = 14.sp
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(onClick = onRegister) {
+                Text("Register Device", color = Color.White)
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
         // Connection status
         val glassesStatus = when {
             wearablesState.isScanning -> "Scanning for glasses..."
-            wearablesState.connectedDevice != null -> "Glasses connected"
+            wearablesState.activeDevice != null -> "Glasses connected"
             else -> "No glasses found"
         }
-        val statusColor = if (wearablesState.connectedDevice != null) Color(0xFF4ADE80) else Color(0xFFF87171)
+        val statusColor = if (wearablesState.activeDevice != null) Color(0xFF4ADE80) else Color(0xFFF87171)
 
         Text(
             text = glassesStatus,
