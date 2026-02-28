@@ -1,4 +1,4 @@
-// VibeVision — client-side app
+// Glasstral — client-side app
 // Vanilla JS: webcam, audio capture, WebSocket, HUD rendering
 
 (function () {
@@ -12,6 +12,8 @@
   let activeAgentId = null;
   let orchestratorTimeout = null;
   let errorTimeout = null;
+  let transcriptionFinalTimeout = null;
+  let projects = [];
 
   // Transcript state
   let partialBuffer = "";            // accumulates text.delta fragments
@@ -220,6 +222,16 @@
         break;
       case "error":
         showError(msg.text);
+        break;
+      case "agent_tool_use":
+        handleAgentToolUse(msg);
+        break;
+      case "project_created":
+        projects.push(msg.project);
+        showOrchestrator("New project: " + msg.project.name);
+        break;
+      case "project_list":
+        projects = msg.projects;
         break;
     }
   }
@@ -433,6 +445,29 @@
 
     renderAgentList();
     renderTerminal();
+  }
+
+  // --- Agent tool use ---
+  function handleAgentToolUse(msg) {
+    if (!agents[msg.agentId]) return;
+
+    let label = msg.toolName;
+    try {
+      const input = JSON.parse(msg.toolInput);
+      if (input.file_path) label += ": " + input.file_path;
+      else if (input.command) label += ": " + input.command;
+      else if (input.path) label += ": " + input.path;
+    } catch {}
+
+    agents[msg.agentId].lines.push("> " + label);
+
+    if (agents[msg.agentId].lines.length > 200) {
+      agents[msg.agentId].lines = agents[msg.agentId].lines.slice(-200);
+    }
+
+    if (msg.agentId === activeAgentId) {
+      renderTerminal();
+    }
   }
 
   // --- Render agent list ---

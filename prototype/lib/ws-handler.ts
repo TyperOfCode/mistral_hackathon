@@ -2,7 +2,7 @@ import WebSocket from "ws";
 import { VoxtralClient } from "./voxtral-client.js";
 import { Orchestrator } from "./orchestrator.js";
 import { AgentManager } from "./agent-manager.js";
-import { ClaudeResponder } from "./claude-responder.js";
+import { listProjects } from "./project-registry.js";
 import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
 
 export function handleConnection(ws: WebSocket, apiKey: string): void {
@@ -17,17 +17,24 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     }
   };
 
+  // Send current project list on connect
+  send({ type: "project_list", projects: listProjects() });
+
   // --- Agent Manager events ---
   agentManager.on("output", (agentId: string, line: string) => {
     send({ type: "agent_output", agentId, line });
   });
 
   agentManager.on(
-    "status",
-    (agentId: string, status: any, task: string) => {
-      send({ type: "agent_status", agentId, status, task });
+    "tool_use",
+    (agentId: string, toolName: string, toolInput: string) => {
+      send({ type: "agent_tool_use", agentId, toolName, toolInput });
     }
   );
+
+  agentManager.on("status", (agentId: string, status: any, task: string) => {
+    send({ type: "agent_status", agentId, status, task });
+  });
 
   // --- Orchestrator ---
   const orchestrator = new Orchestrator(apiKey, agentManager, {
@@ -42,46 +49,23 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
       activeAgentId = agentId;
       send({ type: "orchestrator_message", text: `Switched to agent ${agentId}` });
     },
+    onProjectCreated: (project) => {
+      send({ type: "project_created", project });
+    },
     onError: (err) => {
       send({ type: "error", text: err.message });
     },
-  });
-
-  // --- Claude Responder ---
-  const claudeResponder = new ClaudeResponder();
-
-  claudeResponder.on("start", () => {
-    console.log("[ws-handler] claudeResponder emitted 'start'");
-  });
-
-  claudeResponder.on("delta", (text: string) => {
-    console.log("[ws-handler] claudeResponder delta:", JSON.stringify(text).slice(0, 80));
-    send({ type: "claude_response_delta", text });
-  });
-
-  claudeResponder.on("done", () => {
-    console.log("[ws-handler] claudeResponder done");
-    send({ type: "claude_response_status", status: "done" });
-  });
-
-  claudeResponder.on("error", (err: Error) => {
-    console.error("[ws-handler] claudeResponder error:", err.message);
-    send({ type: "claude_response_status", status: "error", error: err.message });
-  });
-
-  claudeResponder.on("aborted", () => {
-    console.log("[ws-handler] claudeResponder aborted");
-    send({ type: "claude_response_status", status: "aborted" });
   });
 
   // --- Voxtral STT ---
   const voxtral = new VoxtralClient(apiKey);
 
   voxtral.on("transcription", (data: { kind: "partial" | "final"; text: string }) => {
-    if (data.kind === "final") {
-      console.log("[ws-handler] voxtral FINAL transcription:", JSON.stringify(data.text).slice(0, 100));
-    }
     send({ type: "transcription", kind: data.kind, text: data.text });
+
+    if (data.kind === "final" && data.text.trim().length > 0) {
+      orchestrator.handleTranscription(data.text.trim());
+    }
   });
 
   voxtral.on("error", (err: Error) => {
@@ -102,7 +86,7 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
       const raw = data.toString();
       const msg: ClientMsg = JSON.parse(raw);
       if (msg.type !== "audio_data") {
-        console.log("[ws-handler] <<< client msg:", msg.type, msg.type === "send_to_claude" ? `text="${(msg as any).text?.slice(0, 80)}"` : "");
+        console.log("[ws-handler] <<< client msg:", msg.type);
       }
       switch (msg.type) {
         case "audio_data":
@@ -110,14 +94,7 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
           break;
         case "send_to_claude":
           if (msg.text && msg.text.trim().length > 0) {
-            const text = msg.text.trim();
-            console.log("[ws-handler] send_to_claude received, text length:", text.length, "text:", text.slice(0, 100));
-            console.log("[ws-handler] sending claude_response_status started");
-            send({ type: "claude_response_status", status: "started", prompt: text });
-            console.log("[ws-handler] calling claudeResponder.send()");
-            claudeResponder.send(text);
-          } else {
-            console.warn("[ws-handler] send_to_claude but text was empty/missing");
+            orchestrator.handleTranscription(msg.text.trim());
           }
           break;
         default:
@@ -131,7 +108,6 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
   // --- Cleanup ---
   ws.on("close", () => {
     console.log("[ws-handler] connection closed");
-    claudeResponder.abort();
     voxtral.close();
     agentManager.killAll();
   });
