@@ -6,13 +6,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.vibevision.app.ui.screens.HomeScreen
 import com.vibevision.app.ui.theme.VibeVisionTheme
+import com.vibevision.app.wearables.WearablesViewModel
 
 class MainActivity : ComponentActivity() {
 
@@ -39,12 +37,16 @@ class MainActivity : ComponentActivity() {
     private fun showApp() {
         setContent {
             VibeVisionTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    Text("VibeVision — Ready")
-                }
+                val wearablesViewModel: WearablesViewModel = viewModel()
+
+                HomeScreen(
+                    wearablesViewModel = wearablesViewModel,
+                    isStreaming = false,
+                    frameCount = 0L,
+                    streamError = null,
+                    onStartStreaming = { /* wired in Unit 5 */ },
+                    onStopStreaming = { /* wired in Unit 5 */ }
+                )
             }
         }
     }
