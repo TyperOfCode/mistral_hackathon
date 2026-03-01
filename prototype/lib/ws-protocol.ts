@@ -15,7 +15,12 @@ export type SnapshotDataMsg = {
   data: string;       // base64 JPEG image data
 };
 
-export type ClientMsg = AudioDataMsg | SendTextMsg | SnapshotDataMsg;
+export type RegisterMsg = {
+  type: "register";
+  role: "viewer";
+};
+
+export type ClientMsg = AudioDataMsg | SendTextMsg | SnapshotDataMsg | RegisterMsg;
 
 // Server -> Browser
 export type TranscriptionMsg = {
