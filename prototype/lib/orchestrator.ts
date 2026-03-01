@@ -69,10 +69,11 @@ Tools available:
 - messageAgent: Send follow-up instructions to an existing agent.
 - respondToUser: Speak to the user (via TTS).
 - displayImage: Show an image on the user's display. Use this when the user asks to see, show, or display an image. The path must be relative to the sandbox directory (e.g. "my-project/screenshot.png"). The file must already exist in the sandbox.
-- takeSnapshot: Capture a photo from the user's webcam and save it to the sandbox directory. Use this when the user asks to take a picture, capture a photo, snap a pic, or take a snapshot. Returns the file path of the saved image.
+- takeSnapshot: Capture a photo from the user's webcam and save it to the sandbox directory. Use this when the user asks to take a picture, capture a photo, snap a pic, or take a snapshot. You will SEE the captured image as part of the tool result — use what you see to inform your actions. Also use this when the user references what they're looking at or what the camera sees (e.g. "use what you're seeing as inspiration", "look at this and build something like it").
 
 When the user asks to see or display an image, use displayImage with the file path relative to sandbox.
 When the user asks to take a photo or snapshot, use takeSnapshot. You can then use displayImage to show the result.
+When the user asks you to use what they're seeing/looking at as context or inspiration, use takeSnapshot to capture the scene, then describe what you see in detail when instructing agents.
 When agents report back, decide if their work is done, if they need further direction, or if another agent should be spawned.
 
 Keep responses conversational and brief — they will be spoken aloud via TTS.`;
@@ -287,7 +288,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
             },
           }),
           takeSnapshot: tool({
-            description: "Capture a photo from the user's webcam and save it to the sandbox directory. Use this when the user asks to take a picture, photo, or snapshot.",
+            description: "Capture a photo from the user's webcam and save it to the sandbox directory. Use this when the user asks to take a picture, photo, snapshot, or wants you to see/use what the camera sees.",
             inputSchema: z.object({
               filename: z.string().optional().describe("Optional filename for the snapshot (e.g. 'photo.jpg'). Defaults to a timestamped name."),
             }),
@@ -298,22 +299,40 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
 
                 const base64Data = await this.callbacks.onRequestSnapshot();
 
+                // Ensure snapshots directory exists
+                const snapshotsDir = path.join(SANDBOX_DIR, "snapshots");
+                if (!fs.existsSync(snapshotsDir)) {
+                  fs.mkdirSync(snapshotsDir, { recursive: true });
+                }
+
                 // Generate filename
                 const name = filename || `snapshot-${Date.now()}.jpg`;
                 const safeName = name.replace(/[^a-zA-Z0-9._-]/g, "_");
-                const fullPath = path.join(SANDBOX_DIR, safeName);
+                const fullPath = path.join(snapshotsDir, safeName);
 
                 // Decode base64 and write to file
                 const buffer = Buffer.from(base64Data, "base64");
                 fs.writeFileSync(fullPath, buffer);
 
-                this.callbacks.onIoLine("system", `Snapshot saved: ${safeName}`);
-                log("tool_result", "takeSnapshot", { saved: true, path: safeName, size: buffer.length });
-                return { saved: true, path: safeName, size: buffer.length };
+                this.callbacks.onIoLine("system", `Snapshot saved: snapshots/${safeName}`);
+                log("tool_result", "takeSnapshot", { saved: true, path: `snapshots/${safeName}`, size: buffer.length });
+                return { saved: true, path: `snapshots/${safeName}`, size: buffer.length, base64: base64Data };
               } catch (err: any) {
                 log("tool_result", "takeSnapshot error", { error: err.message });
                 return { error: err.message };
               }
+            },
+            toModelOutput: ({ output }) => {
+              if (output.error) {
+                return { type: "text" as const, value: JSON.stringify(output) };
+              }
+              return {
+                type: "content" as const,
+                value: [
+                  { type: "text" as const, text: `Snapshot saved to ${output.path} (${output.size} bytes). The image is shown below.` },
+                  { type: "media" as const, mediaType: "image/jpeg" as const, data: output.base64 },
+                ],
+              };
             },
           }),
         },
