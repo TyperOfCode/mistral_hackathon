@@ -1,3 +1,5 @@
+# DEMO URL: https://docs.google.com/document/d/16Ol0W-Igyb2olNfBNWXroVNseo4zvbd9hZKBeuDLL3A/edit?tab=t.0
+
 # VibeVision
 
 Voice-controlled AI coding assistant with live video streaming from Meta Ray-Ban smart glasses. Say "misty" to wake the assistant, give it a coding task, and watch Vibe agents build it in real-time — all rendered on a HUD overlay on top of your glasses feed.
