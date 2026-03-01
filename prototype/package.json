@@ -9,6 +9,7 @@
     "@ai-sdk/mistral": "^3.0.21",
     "@mistralai/mistralai": "^1.14.1",
     "ai": "^6.0.105",
+    "elevenlabs": "^1.59.0",
     "uuid": "^13.0.0",
     "ws": "^8.19.0",
     "zod": "^4.3.6"
