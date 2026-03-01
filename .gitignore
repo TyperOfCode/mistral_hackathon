@@ -4,4 +4,5 @@ sandbox/*
 !sandbox/.gitkeep
 !sandbox/store
 !sandbox/inspo
+prototype/sandbox/
 vibe-home/.env
