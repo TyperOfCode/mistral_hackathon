@@ -8,11 +8,52 @@ import { log } from "./logger.js";
 import { TtsClient } from "./tts-client.js";
 
 const WAKE_WORD = "misty";
-const WAKE_TIMEOUT_MS = 3000;
+const WAKE_TIMEOUT_MS = 2000;
 const SNAPSHOT_TIMEOUT_MS = 10000;
 
-export function handleConnection(ws: WebSocket, apiKey: string): void {
-  console.log("[ws-handler] new connection");
+const MAX_BUFFER = 1024 * 1024; // 1 MB — drop frames for slow viewers
+
+/**
+ * Handle an Android glasses sender connection.
+ * Relays binary JPEG frames to all browser clients.
+ */
+export function handleSenderConnection(ws: WebSocket, browserClients: Set<WebSocket>): void {
+  let totalFramesRelayed = 0;
+
+  ws.on("message", (data: Buffer, isBinary: boolean) => {
+    if (!isBinary) return; // Ignore text messages after handshake
+
+    let sent = 0;
+    let dropped = 0;
+    for (const client of browserClients) {
+      if (client.readyState === WebSocket.OPEN && client.bufferedAmount < MAX_BUFFER) {
+        client.send(data, { binary: true });
+        sent++;
+      } else {
+        dropped++;
+      }
+    }
+    totalFramesRelayed++;
+    if (totalFramesRelayed % 100 === 0) {
+      console.log(`[ws-handler] Frames relayed: ${totalFramesRelayed} (last: ${sent} sent, ${dropped} dropped, ${browserClients.size} viewers)`);
+    }
+  });
+
+  ws.on("close", () => {
+    console.log("[ws-handler] Glasses sender disconnected");
+  });
+
+  ws.on("error", (err) => {
+    console.error("[ws-handler] Sender WebSocket error:", err.message);
+  });
+}
+
+/**
+ * Handle a browser client connection.
+ * @param firstMessage - If the first message was already consumed during role detection, replay it here.
+ */
+export function handleConnection(ws: WebSocket, apiKey: string, browserClients: Set<WebSocket>, firstMessage?: string): void {
+  console.log("[ws-handler] new browser connection");
 
   const queue = new MessageQueue();
   const tts = new TtsClient();
@@ -160,38 +201,59 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
 
   void voxtral.connect();
 
+  // --- Process a parsed client message ---
+  function processClientMessage(msg: ClientMsg): void {
+    if (msg.type !== "audio_data") {
+      log("ws_in", msg.type, msg.type === "send_text" ? { text: (msg as any).text } : { type: msg.type });
+    }
+    switch (msg.type) {
+      case "audio_data":
+        voxtral.sendAudio(msg.audio);
+        break;
+      case "send_text":
+        if (msg.text && msg.text.trim().length > 0) {
+          const command = processWakeWord(msg.text.trim());
+          if (command) {
+            orchestrator.enqueue("user", command);
+          }
+        }
+        break;
+      case "snapshot_data": {
+        const pending = pendingSnapshots.get(msg.id);
+        if (pending) {
+          pending.resolve(msg.data);
+        } else {
+          console.warn("[ws-handler] received snapshot_data with unknown id:", msg.id);
+        }
+        break;
+      }
+      case "register":
+        // Browser identifying itself — already tracked, nothing to do
+        break;
+      default:
+        console.warn("[ws-handler] unknown message type:", (msg as any).type);
+    }
+  }
+
+  // If server already consumed the first message during role detection, replay it
+  if (firstMessage) {
+    try {
+      const msg: ClientMsg = JSON.parse(firstMessage);
+      processClientMessage(msg);
+    } catch (e) {
+      console.error("[ws-handler] bad replayed message:", e);
+    }
+  }
+
   // --- Incoming messages from browser ---
-  ws.on("message", (data: WebSocket.Data) => {
+  ws.on("message", (data: WebSocket.Data, isBinary: boolean) => {
+    // Ignore binary frames — those are for sender relay, not for browser clients
+    if (isBinary) return;
+
     try {
       const raw = data.toString();
       const msg: ClientMsg = JSON.parse(raw);
-      if (msg.type !== "audio_data") {
-        log("ws_in", msg.type, msg.type === "send_text" ? { text: (msg as any).text } : { type: msg.type });
-      }
-      switch (msg.type) {
-        case "audio_data":
-          voxtral.sendAudio(msg.audio);
-          break;
-        case "send_text":
-          if (msg.text && msg.text.trim().length > 0) {
-            const command = processWakeWord(msg.text.trim());
-            if (command) {
-              orchestrator.enqueue("user", command);
-            }
-          }
-          break;
-        case "snapshot_data": {
-          const pending = pendingSnapshots.get(msg.id);
-          if (pending) {
-            pending.resolve(msg.data);
-          } else {
-            console.warn("[ws-handler] received snapshot_data with unknown id:", msg.id);
-          }
-          break;
-        }
-        default:
-          console.warn("[ws-handler] unknown message type:", (msg as any).type);
-      }
+      processClientMessage(msg);
     } catch (e) {
       console.error("[ws-handler] bad message:", e);
     }
@@ -199,7 +261,8 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
 
   // --- Cleanup ---
   ws.on("close", () => {
-    console.log("[ws-handler] connection closed");
+    console.log("[ws-handler] browser connection closed");
+    browserClients.delete(ws);
     tts.stop();
     voxtral.close();
     orchestrator.closeAll();

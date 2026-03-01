@@ -7,3 +7,18 @@ sandbox/snapshots
 !sandbox/inspo
 prototype/sandbox/
 vibe-home/.env
+# Credentials
+.env
+**/local.properties
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node
+node_modules/

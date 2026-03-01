@@ -22,6 +22,17 @@
   let silenceTimer = null;
   let unsentTexts = [];
 
+  // --- Glasses frame state ---
+  let glassesFrameEl = null;
+  let pendingGlassesFrame = null;
+  let displayedGlassesBlobUrl = null;
+  let glassesRafScheduled = false;
+  let glassesFrameCount = 0;
+  let lastGlassesFrameTime = 0;
+  const GLASSES_TIMEOUT_MS = 3000; // fall back to webcam after 3s without frames
+  let glassesTimeoutTimer = null;
+  let isGlassesActive = false;
+
   // Status tracking
   let statuses = new Map(); // entity -> { state, label }
 
@@ -42,6 +53,7 @@
   const ioLinesEl = document.getElementById("io-lines");
   const errorDisplay = document.getElementById("error-display");
   const wakeIndicator = document.getElementById("wake-indicator");
+  const sourceIndicator = document.getElementById("source-indicator");
   const statusBar = document.getElementById("status-bar");
 
   // --- Processing indicator ---
@@ -135,12 +147,22 @@
   function connectWS() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(proto + "//" + location.host + "/ws");
+    ws.binaryType = "arraybuffer";
 
     ws.onopen = function () { console.log("WebSocket connected"); };
 
     ws.onmessage = function (e) {
-      try { handleServerMessage(JSON.parse(e.data)); }
-      catch (err) { console.error("Bad WS message:", err); }
+      // Binary data = JPEG frame from glasses
+      if (e.data instanceof ArrayBuffer) {
+        handleGlassesFrame(e.data);
+        return;
+      }
+
+      try {
+        handleServerMessage(JSON.parse(e.data));
+      } catch (err) {
+        console.error("Bad WS message:", err);
+      }
     };
 
     ws.onclose = function () {
@@ -149,6 +171,74 @@
     };
 
     ws.onerror = function (err) { console.error("WebSocket error:", err); };
+  }
+
+  // --- Glasses frame handling ---
+  function handleGlassesFrame(data) {
+    if (!glassesFrameEl) {
+      glassesFrameEl = document.getElementById("glasses-frame");
+    }
+
+    // Revoke previous pending blob
+    if (pendingGlassesFrame) URL.revokeObjectURL(pendingGlassesFrame);
+    pendingGlassesFrame = URL.createObjectURL(new Blob([data], { type: "image/jpeg" }));
+    glassesFrameCount++;
+    lastGlassesFrameTime = Date.now();
+
+    if (glassesFrameCount % 100 === 0) {
+      console.log("[glasses] Frames received:", glassesFrameCount);
+    }
+
+    // Activate glasses mode
+    if (!isGlassesActive) {
+      setGlassesActive(true);
+    }
+
+    // Reset fallback timeout
+    clearTimeout(glassesTimeoutTimer);
+    glassesTimeoutTimer = setTimeout(() => {
+      setGlassesActive(false);
+    }, GLASSES_TIMEOUT_MS);
+
+    // Batch rendering to rAF
+    if (!glassesRafScheduled) {
+      glassesRafScheduled = true;
+      requestAnimationFrame(() => {
+        glassesRafScheduled = false;
+        if (pendingGlassesFrame && glassesFrameEl) {
+          if (displayedGlassesBlobUrl) URL.revokeObjectURL(displayedGlassesBlobUrl);
+          displayedGlassesBlobUrl = pendingGlassesFrame;
+          pendingGlassesFrame = null;
+          glassesFrameEl.src = displayedGlassesBlobUrl;
+        }
+      });
+    }
+  }
+
+  function setGlassesActive(active) {
+    isGlassesActive = active;
+    const webcamEl = document.getElementById("webcam");
+
+    if (active) {
+      // Show glasses frame, hide webcam
+      if (glassesFrameEl) glassesFrameEl.style.display = "block";
+      if (webcamEl) webcamEl.style.display = "none";
+      if (sourceIndicator) {
+        sourceIndicator.classList.remove("source-webcam");
+        sourceIndicator.classList.add("source-glasses");
+        sourceIndicator.querySelector("span").textContent = "GLASSES";
+      }
+    } else {
+      // Fall back to webcam
+      if (glassesFrameEl) glassesFrameEl.style.display = "none";
+      if (webcamEl) webcamEl.style.display = "block";
+      if (sourceIndicator) {
+        sourceIndicator.classList.remove("source-glasses");
+        sourceIndicator.classList.add("source-webcam");
+        sourceIndicator.querySelector("span").textContent = "WEBCAM";
+      }
+      console.log("[glasses] No frames for " + GLASSES_TIMEOUT_MS + "ms, falling back to webcam");
+    }
   }
 
   function handleServerMessage(msg) {
@@ -173,6 +263,7 @@
     if (msg.awake) {
       handleTtsStop();
     }
+    renderIoLines();
   }
 
   // --- Status updates ---
@@ -186,18 +277,26 @@
   }
 
   function renderStatusBar() {
-    if (statuses.size === 0) {
-      statusBar.classList.add("hidden");
-      statusBar.innerHTML = "";
-      return;
+    // Remove existing status chips (preserve permanent pills: wake, mic, source)
+    var existingChips = statusBar.querySelectorAll(".status-chip");
+    for (var i = 0; i < existingChips.length; i++) {
+      existingChips[i].remove();
     }
 
-    let html = "";
-    for (const [, { state, label }] of statuses) {
-      html += `<div class="status-chip status-${escapeHtml(state)}"><div class="status-dot"></div><span class="status-label">${escapeHtml(label)}</span></div>`;
+    for (var entry of statuses) {
+      var state = entry[1].state;
+      var label = entry[1].label;
+      var chip = document.createElement("div");
+      chip.className = "status-chip status-" + state;
+      var dot = document.createElement("div");
+      dot.className = "status-dot";
+      chip.appendChild(dot);
+      var span = document.createElement("span");
+      span.className = "status-label";
+      span.textContent = label;
+      chip.appendChild(span);
+      statusBar.appendChild(chip);
     }
-    statusBar.innerHTML = html;
-    statusBar.classList.remove("hidden");
   }
 
   // --- IO Line handling ---
@@ -272,11 +371,18 @@
 
     if (text.length === 0) return;
 
-    appendIoLine("user", text);
+    // Only commit as a permanent line if it will actually be processed
+    const willProcess = isAwake || /\bmisty\b/i.test(text);
+
+    if (willProcess) {
+      appendIoLine("user", text);
+    } else {
+      renderIoLines(); // clear pending transcript from display
+    }
 
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "send_text", text: text }));
-      if (isAwake) setProcessing(true);
+      if (willProcess) setProcessing(true);
     }
   }
 
@@ -375,27 +481,47 @@
 
     lastRenderedLineCount = ioLines.length;
 
-    // Unsent transcript segments
+    // Pending transcription — per-word grey/white coloring
+    const pendingTokens = [];
     for (let j = 0; j < unsentTexts.length; j++) {
-      const div = document.createElement("div");
-      div.className = "io-line unsent";
-      const src = document.createElement("span");
-      src.className = "io-source";
-      src.textContent = "you";
-      div.appendChild(src);
-      div.appendChild(document.createTextNode(unsentTexts[j]));
-      fragments.push(div);
+      if (pendingTokens.length > 0) pendingTokens.push(" ");
+      pendingTokens.push.apply(pendingTokens, unsentTexts[j].split(/(\s+)/));
+    }
+    if (partialBuffer.trim().length > 0) {
+      if (pendingTokens.length > 0) pendingTokens.push(" ");
+      pendingTokens.push.apply(pendingTokens, partialBuffer.trim().split(/(\s+)/));
     }
 
-    // Current partial buffer
-    if (partialBuffer.trim().length > 0) {
+    if (pendingTokens.length > 0) {
       const div = document.createElement("div");
-      div.className = "io-line partial";
+      div.className = "io-line source-user";
       const src = document.createElement("span");
       src.className = "io-source";
       src.textContent = "you";
       div.appendChild(src);
-      div.appendChild(document.createTextNode(partialBuffer));
+
+      let activated = isAwake;
+      for (let w = 0; w < pendingTokens.length; w++) {
+        const token = pendingTokens[w];
+        if (!token) continue;
+        // Whitespace — pass through
+        if (/^\s+$/.test(token)) {
+          div.appendChild(document.createTextNode(token));
+          continue;
+        }
+        const span = document.createElement("span");
+        const cleaned = token.toLowerCase().replace(/[,.!?;:'"]/g, "");
+        if (!activated && cleaned === "misty") {
+          span.className = "word-wake";
+          activated = true;
+        } else if (activated) {
+          span.className = "word-active";
+        } else {
+          span.className = "word-ephemeral";
+        }
+        span.textContent = token;
+        div.appendChild(span);
+      }
       fragments.push(div);
     }
 

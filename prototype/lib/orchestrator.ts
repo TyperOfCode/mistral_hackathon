@@ -20,18 +20,15 @@ export interface OrchestratorCallbacks {
 
 const SANDBOX_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  "../../sandbox"
+  "../sandbox"
 );
 
 export class Orchestrator {
   private mistral;
   private history: ModelMessage[] = [];
   private agents = new Map<string, { client: AcpClient; sessionId: string; name: string; task: string; status: string }>();
-  private agentCompletionResolvers = new Map<string, Array<(status: string) => void>>();
   private queue: MessageQueue;
   private processing = false;
-  private closed = false;
-  private resetAbortTimeout: (() => void) | null = null; // shared with waitForAgent
   private pendingSnapshotImage: string | null = null; // base64 image awaiting injection as user message
   private callbacks: OrchestratorCallbacks;
 
@@ -62,10 +59,10 @@ export class Orchestrator {
           .join("\n")
       : "(none)";
 
-    return `You are Misty, a voice-controlled AI coding assistant and orchestrator.
-You coordinate Vibe coding agents (Devstral-2) to accomplish the user's tasks. You are the brain that plans and delegates. The agents are the hands that write code and run commands.
+    return `You are Misty, a voice-controlled AI coding assistant.
+You coordinate multiple Vibe coding agents working together in a shared codebase.
 
-IMPORTANT: You CANNOT write code, run shell commands, or access files yourself. You MUST delegate all implementation work to agents via spawnAgent/messageAgent.
+Working directory: ./sandbox (all agents share this workspace)
 
 ## SPEED IS EVERYTHING
 - Respond to the user IMMEDIATELY with respondToUser — even a quick "On it!" BEFORE you've figured out the full plan. The user is watching a blank screen otherwise.
@@ -77,10 +74,17 @@ IMPORTANT: You CANNOT write code, run shell commands, or access files yourself. 
 Each agent is a fully autonomous coding agent that can:
 - Read/write files in the shared sandbox directory
 - Execute shell commands (npm, python, git, curl, etc.)
-- Install packages, run dev servers, build, test
+- Install packages, build, test
 - Browse the web using agent-browser (navigate, fill forms, click, scrape, screenshot)
 
 All agents share the same workspace: ./sandbox
+
+## CRITICAL: Project Coding Rules
+ALL projects MUST follow these rules — include them when spawning agents:
+- Every project must be a **single, self-contained HTML file** (inline CSS + JS). No separate files, no build steps, no frameworks that require bundling.
+- **NEVER start HTTP/dev servers** (no "npm run dev", no "python -m http.server", no "live-server", etc.). Servers are pointless in this environment.
+- If the user needs to open the result in a browser, use a **file:// URL** (e.g. file:///path/to/sandbox/project/index.html).
+- External resources (CDN libraries, Google Fonts, etc.) are fine as long as the HTML file itself is self-contained.
 
 ## Active Agents
 ${agentList}
@@ -88,7 +92,7 @@ ${agentList}
 ## Tools
 - spawnAgent: Create a new agent with a short name + brief task command. Agents automatically get the chat history for context — no need to repeat what the user said.
 - messageAgent: Send a follow-up to a running agent.
-- waitForAgent: Block until an agent finishes. Use for sequential dependencies.
+- wait: Sleep for a number of seconds. You MUST use this whenever you need to give an agent time to finish before continuing. There is no way to detect agent completion automatically — you must wait and then check the agent's status in the Active Agents list.
 - respondToUser: Speak to the user via TTS. Use EARLY and OFTEN. Update them on progress — never leave them in silence.
 - displayImage: Show an image from sandbox on the user's display.
 - takeSnapshot: Capture a webcam photo, save it, AND display it to the user (all in one step — do NOT call displayImage after). After capturing, just acknowledge — the image will be delivered to you in the next step for analysis. ONLY use when the user explicitly asks.
@@ -96,17 +100,13 @@ ${agentList}
 ## Workflow
 1. IMMEDIATELY call respondToUser to acknowledge ("Got it, spinning that up now!") AND spawnAgent in the same step. Speed matters more than a perfect plan.
 2. Run multiple agents in parallel for independent tasks.
-3. Use waitForAgent for sequential dependencies.
+3. After spawning an agent, use the wait tool (e.g. 15-30 seconds) to give it time to finish, then check the Active Agents list for its status. Repeat if still running.
 4. When agents report back, tell the user the result with respondToUser RIGHT AWAY.
 5. If something needs correction, messageAgent with specific feedback.
 6. NEVER guess file paths — wait for agent to confirm.
 7. For snapshots: takeSnapshot captures AND displays to the user in one step. NEVER call displayImage after takeSnapshot — the image is already shown. After capturing, just acknowledge ("Got it, let me look..."). The image will arrive in the next message — THEN describe what you see using respondToUser.
 
-## Communication Style
-- Keep spoken responses SHORT — they are spoken aloud via TTS.
-- Be proactive with updates: "I've got an agent working on that, should be ready soon" is better than silence.
-- Relay agent progress: "The frontend is coming along, just finishing up the styling."
-- Celebrate completion: "All done! Your app is ready to go."`;
+Keep responses conversational and brief — they will be spoken aloud via TTS.`;
   }
 
   /** Build a condensed chat transcript for agent context */
@@ -120,8 +120,7 @@ ${agentList}
       }
     }
     // Cap at last 50 lines to avoid bloating the prompt
-    const recent = lines.slice(-50);
-    return recent.join("\n");
+    return lines.slice(-50).join("\n");
   }
 
   private formatQueuedMessages(messages: QueuedMessage[]): string {
@@ -131,7 +130,6 @@ ${agentList}
   }
 
   private async processQueue(): Promise<void> {
-    if (this.closed) return;
     if (this.processing) return;
     if (this.queue.length === 0) return;
 
@@ -154,37 +152,19 @@ ${agentList}
 
       this.callbacks.onStatusUpdate("orchestrator", "thinking", "Misty is thinking...");
 
-      // Sliding timeout: abort if no stream activity for 30s.
-      // Resets on every stream event so long-running tools (waitForAgent) don't get killed.
-      const abortController = new AbortController();
-      let timeout = setTimeout(() => abortController.abort(), 30_000);
-      const resetTimeout = () => {
-        clearTimeout(timeout);
-        timeout = setTimeout(() => abortController.abort(), 30_000);
-      };
-      this.resetAbortTimeout = resetTimeout;
-
       const result = streamText({
         model: this.mistral("mistral-large-latest"),
         system: this.buildSystemPrompt(),
         messages: this.history,
-        abortSignal: abortController.signal,
         tools: {
           spawnAgent: tool({
-            description: "Spawn a new autonomous Vibe coding agent (Devstral-2). The agent automatically receives the full conversation history so it already knows what the user wants. Just give it a short task command (1-2 sentences).",
+            description: "Spawn a new Vibe coding agent to work on a specific task in the shared sandbox directory.",
             inputSchema: z.object({
-              name: z.string().describe("Short descriptive name for this agent (e.g. 'frontend', 'api-server', 'scraper')"),
-              task: z.string().describe("Brief task command for the agent (1-2 sentences). The agent already has the full chat context, so no need to repeat details."),
+              name: z.string().describe("Short name for this agent (e.g. 'frontend', 'api-server', 'database')"),
+              task: z.string().describe("Detailed task prompt for the coding agent"),
             }),
-            execute: async ({ name: requestedName, task }) => {
-              // Auto-suffix if an agent with this name already exists
-              let name = requestedName;
-              if (this.agents.has(name)) {
-                let counter = 2;
-                while (this.agents.has(`${requestedName}_${counter}`)) counter++;
-                name = `${requestedName}_${counter}`;
-              }
-              log("tool_call", "spawnAgent", { requestedName, name, task });
+            execute: async ({ name, task }) => {
+              log("tool_call", "spawnAgent", { name, task });
               try {
                 const client = new AcpClient(name);
 
@@ -264,12 +244,6 @@ ${agentList}
                   if (agent) agent.status = status;
                   if (status === "completed" || status === "errored") {
                     this.callbacks.onStatusUpdate(`agent:${name}`, status as "completed" | "errored");
-                    // Drain completion resolvers
-                    const resolvers = this.agentCompletionResolvers.get(name);
-                    if (resolvers) {
-                      for (const resolve of resolvers) resolve(status);
-                      this.agentCompletionResolvers.delete(name);
-                    }
                     this.enqueue(`agent:${name}`, `Agent ${name} ${status}.`);
                   }
                 });
@@ -299,9 +273,15 @@ ${task}
 
 ## Important Guidelines
 - You have full context from the conversation above — get started immediately.
-- Send progress updates frequently. After completing each significant step, briefly say what you did and what you're doing next (e.g. "Created the project structure, now installing dependencies...").
+- Send progress updates frequently. After completing each significant step, briefly say what you did and what you're doing next (e.g. "Created the HTML file, now adding the JavaScript logic...").
 - Don't go silent for long stretches — the user is watching live and needs to see progress.
-- Work in the shared sandbox directory.`;
+- Work in the shared sandbox directory.
+
+## CRITICAL: Project Coding Rules
+- Build everything as a **single, self-contained HTML file** with inline \`<style>\` and \`<script>\` tags. No separate .css or .js files, no build steps, no frameworks that need bundling.
+- **NEVER start an HTTP server or dev server.** No \`npm run dev\`, no \`python -m http.server\`, no \`live-server\`, no \`npx serve\`, etc. Servers are not needed.
+- The user will open the HTML file directly in their browser via a **file:// URL**. Make sure the file works when opened this way.
+- External CDN links (libraries, fonts, etc.) are fine, but the project itself must be a single .html file.`;
 
                 // Send the initial prompt (don't await — it streams)
                 void client.prompt(sessionId, agentPrompt);
@@ -314,10 +294,10 @@ ${task}
             },
           }),
           messageAgent: tool({
-            description: "Send a follow-up message to a running agent to redirect, refine, or give additional context for its current task.",
+            description: "Send a follow-up message to an existing agent.",
             inputSchema: z.object({
-              name: z.string().describe("The name of the agent to message (must match a previously spawned agent)"),
-              message: z.string().describe("Follow-up instructions, corrections, or additional context for the agent"),
+              name: z.string().describe("The name of the agent to message"),
+              message: z.string().describe("The follow-up message to send"),
             }),
             execute: async ({ name, message }) => {
               log("tool_call", "messageAgent", { name, message });
@@ -338,9 +318,9 @@ ${task}
             },
           }),
           respondToUser: tool({
-            description: "Speak to the user via TTS. Keep responses conversational and brief. ALWAYS use this to acknowledge the user before spawning agents.",
+            description: "Send a spoken response to the user. This will be spoken aloud via TTS.",
             inputSchema: z.object({
-              text: z.string().describe("The message to speak aloud to the user. Keep it short and conversational."),
+              text: z.string().describe("The message to speak to the user"),
             }),
             execute: async ({ text }) => {
               log("tool_call", "respondToUser", { text });
@@ -404,10 +384,6 @@ ${task}
                 const buffer = Buffer.from(base64Data, "base64");
                 fs.writeFileSync(fullPath, buffer);
 
-                // Display the snapshot to the user
-                const url = `/sandbox/snapshots/${safeName}`;
-                this.callbacks.onDisplayImage(url, `Webcam snapshot: ${safeName}`);
-
                 this.callbacks.onIoLine("system", `Snapshot saved: snapshots/${safeName}`);
                 log("tool_result", "takeSnapshot", { saved: true, path: `snapshots/${safeName}`, size: buffer.length });
                 // Store base64 for injection as a user message after this streaming round
@@ -432,47 +408,17 @@ ${task}
               };
             },
           }),
-          waitForAgent: tool({
-            description: "Wait for a running agent to finish before continuing. Use when the next task depends on this agent's output (e.g. wait for the backend agent to finish before spawning the frontend agent that integrates with it).",
+          wait: tool({
+            description: "Wait for a specified number of seconds before continuing. Use to give agents time to finish or to pause between steps.",
             inputSchema: z.object({
-              name: z.string().describe("The name of the agent to wait for"),
-              timeoutSeconds: z.number().optional().describe("Max seconds to wait (default 120)"),
+              seconds: z.number().describe("Number of seconds to wait"),
             }),
-            execute: async ({ name: agentName, timeoutSeconds }) => {
-              log("tool_call", "waitForAgent", { name: agentName, timeoutSeconds });
-              const agent = this.agents.get(agentName);
-              if (!agent) {
-                return { name: agentName, status: "not_found", error: `Agent "${agentName}" not found` };
-              }
-              // Already finished
-              if (agent.status === "completed" || agent.status === "errored") {
-                return { name: agentName, status: agent.status };
-              }
-              // Heartbeat: log every 10s and reset the stream abort timeout
-              const heartbeat = setInterval(() => {
-                const currentAgent = this.agents.get(agentName);
-                const currentStatus = currentAgent?.status || "unknown";
-                this.callbacks.onIoLine("system", `Waiting for agent "${agentName}"... [${currentStatus}]`);
-                log("tool_call", "waitForAgent heartbeat", { name: agentName, status: currentStatus });
-                // Keep the stream abort timeout alive
-                if (this.resetAbortTimeout) this.resetAbortTimeout();
-              }, 10_000);
-              // Wait for completion
-              const waitTimeout = (timeoutSeconds || 120) * 1000;
-              try {
-                const status = await Promise.race([
-                  new Promise<string>((resolve) => {
-                    const resolvers = this.agentCompletionResolvers.get(agentName) || [];
-                    resolvers.push(resolve);
-                    this.agentCompletionResolvers.set(agentName, resolvers);
-                  }),
-                  new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), waitTimeout)),
-                ]);
-                log("tool_result", "waitForAgent", { name: agentName, status });
-                return { name: agentName, status };
-              } finally {
-                clearInterval(heartbeat);
-              }
+            execute: async ({ seconds }) => {
+              const capped = Math.min(Math.max(seconds, 1), 120);
+              log("tool_call", "wait", { seconds: capped });
+              await new Promise((r) => setTimeout(r, capped * 1000));
+              log("tool_result", "wait", { waited: capped });
+              return { waited: capped };
             },
           }),
         },
@@ -481,21 +427,20 @@ ${task}
 
       let fullText = "";
       for await (const part of result.fullStream) {
-        resetTimeout(); // Any activity resets the 30s idle countdown
         switch (part.type) {
           case "text-delta":
-            if (part.textDelta) fullText += part.textDelta;
+            if (part.text) fullText += part.text;
             break;
           case "tool-call":
             log("llm_response", "LLM tool_call", {
               toolName: part.toolName,
-              args: part.args,
+              args: (part as any).input ?? (part as any).args,
             });
             break;
           case "tool-result":
             log("llm_response", "LLM tool_result", {
               toolName: part.toolName,
-              result: part.result,
+              result: (part as any).output ?? (part as any).result,
             });
             break;
           case "error":
@@ -506,9 +451,6 @@ ${task}
         }
       }
 
-      clearTimeout(timeout);
-      this.callbacks.onStatusUpdate("orchestrator", "idle");
-
       if (fullText.trim()) {
         log("llm_response", "LLM text output", { text: fullText.trim() });
         this.callbacks.onText(fullText.trim());
@@ -516,12 +458,9 @@ ${task}
       }
 
       // Persist the full multi-step conversation (tool calls + results) into history
-      // Strip base64 image data to prevent history bloat
       const steps = await result.steps;
       for (const step of steps) {
-        for (const msg of step.response.messages) {
-          this.history.push(this.stripBase64FromMessage(msg));
-        }
+        this.history.push(...step.response.messages);
       }
 
       // Strip any old image data from previous history entries (e.g. snapshot user messages
@@ -546,15 +485,13 @@ ${task}
         } as any);
         this.enqueue("system", "[snapshot image attached — describe what you see]");
       }
-    } catch (err: any) {
-      clearTimeout(timeout!);
       this.callbacks.onStatusUpdate("orchestrator", "idle");
-      const isAbort = err?.name === "AbortError" || abortController?.signal?.aborted;
-      log("system", isAbort ? "LLM request timed out (30s)" : "orchestrator error", { error: String(err) });
+    } catch (err) {
+      this.callbacks.onStatusUpdate("orchestrator", "idle");
+      log("system", "orchestrator error", { error: String(err) });
       this.callbacks.onError(err instanceof Error ? err : new Error(String(err)));
     } finally {
       this.processing = false;
-      this.resetAbortTimeout = null;
       this.callbacks.onBusyStateChange(false);
 
       // If new messages arrived while we were processing, process them
@@ -581,17 +518,11 @@ ${task}
   }
 
   closeAll(): void {
-    this.closed = true;
     for (const [name, agent] of this.agents) {
       console.log(`[orchestrator] closing agent "${name}"`);
       agent.client.close();
     }
     this.agents.clear();
-    // Drain any pending waitForAgent resolvers
-    for (const [, resolvers] of this.agentCompletionResolvers) {
-      for (const resolve of resolvers) resolve("closed");
-    }
-    this.agentCompletionResolvers.clear();
   }
 }
 
