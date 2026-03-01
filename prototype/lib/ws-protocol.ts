@@ -51,10 +51,21 @@ export type RequestSnapshotMsg = {
   id: string;    // unique ID to correlate response
 };
 
+export type TtsAudioMsg = {
+  type: "tts_audio";
+  audio: string;  // base64-encoded MP3
+};
+
+export type TtsStopMsg = {
+  type: "tts_stop";
+};
+
 export type ServerMsg =
   | TranscriptionMsg
   | IoLineMsg
   | ErrorMsg
   | WakeStateMsg
   | DisplayImageMsg
-  | RequestSnapshotMsg;
+  | RequestSnapshotMsg
+  | TtsAudioMsg
+  | TtsStopMsg;
