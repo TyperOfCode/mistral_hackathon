@@ -4,9 +4,10 @@ import { VoxtralClient } from "./voxtral-client.js";
 import { Orchestrator } from "./orchestrator.js";
 import { MessageQueue } from "./message-queue.js";
 import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
+import { log } from "./logger.js";
 
 const WAKE_WORD = "misty";
-const WAKE_TIMEOUT_MS = 10000;
+const WAKE_TIMEOUT_MS = 7000;
 const SNAPSHOT_TIMEOUT_MS = 10000;
 
 export function handleConnection(ws: WebSocket, apiKey: string): void {
@@ -16,6 +17,9 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
 
   const send = (msg: ServerMsg) => {
     if (ws.readyState === WebSocket.OPEN) {
+      if (msg.type !== "transcription") {
+        log("ws_out", msg.type, msg);
+      }
       ws.send(JSON.stringify(msg));
     }
   };
@@ -110,8 +114,10 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     send({ type: "transcription", kind: data.kind, text: data.text });
 
     if (data.kind === "final" && data.text.trim().length > 0) {
+      log("inflow", "STT final", { raw: data.text.trim() });
       const command = processWakeWord(data.text.trim());
       if (command) {
+        log("inflow", "wake word passed", { command });
         orchestrator.enqueue("user", command);
       }
     }
@@ -135,7 +141,7 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
       const raw = data.toString();
       const msg: ClientMsg = JSON.parse(raw);
       if (msg.type !== "audio_data") {
-        console.log("[ws-handler] <<< client msg:", msg.type);
+        log("ws_in", msg.type, msg.type === "send_text" ? { text: (msg as any).text } : { type: msg.type });
       }
       switch (msg.type) {
         case "audio_data":

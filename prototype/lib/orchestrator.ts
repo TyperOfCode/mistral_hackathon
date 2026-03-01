@@ -6,6 +6,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { AcpClient } from "./acp-client.js";
 import { MessageQueue, type QueuedMessage } from "./message-queue.js";
+import { log } from "./logger.js";
 
 export interface OrchestratorCallbacks {
   onText: (text: string) => void;
@@ -93,13 +94,16 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
       const messages = this.queue.drain();
       const formatted = this.formatQueuedMessages(messages);
 
-      console.log(`[orchestrator] processing ${messages.length} queued message(s)`);
+      log("inflow", `processing ${messages.length} queued message(s)`, messages.map(m => ({ source: m.source, content: m.content })));
 
       this.history.push({ role: "user", content: formatted });
 
-      if (this.history.length > 20) {
-        this.history = this.history.slice(-16);
-      }
+      log("llm_request", "sending to LLM", {
+        model: "mistral-large-latest",
+        historyLength: this.history.length,
+        latestUserMessage: formatted,
+      });
+
 
       const result = streamText({
         model: this.mistral("mistral-large-latest"),
@@ -113,6 +117,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
               task: z.string().describe("Detailed task prompt for the coding agent"),
             }),
             execute: async ({ name, task }) => {
+              log("tool_call", "spawnAgent", { name, task });
               try {
                 const client = new AcpClient(name);
 
@@ -173,17 +178,20 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                   if (text.trim() !== buffered) {
                     this.callbacks.onIoLine(`agent:${name}`, text);
                   }
+                  log("agent_event", `agent:${name} message`, { text: truncate(text, 500) });
                   // Always enqueue to orchestrator so it sees agent output
                   this.enqueue(`agent:${name}`, text);
                 });
 
                 client.on("tool_call", (info: { name: string; input: string }) => {
                   flushBuffer();
+                  log("agent_event", `agent:${name} tool_call`, { tool: info.name, input: truncate(info.input, 500) });
                   this.callbacks.onIoLine(`agent:${name}`, `[tool] ${info.name}: ${truncate(info.input, 200)}`);
                 });
 
                 client.on("status", (status: string) => {
                   flushBuffer();
+                  log("agent_event", `agent:${name} status`, { status });
                   this.callbacks.onIoLine(`agent:${name}`, `[status: ${status}]`);
                   const agent = this.agents.get(name);
                   if (agent) agent.status = status;
@@ -202,13 +210,14 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                 this.agents.set(name, { client, sessionId, name, task, status: "running" });
 
                 this.callbacks.onIoLine("system", `Spawned agent "${name}": ${task}`);
+                log("tool_result", "spawnAgent", { name, status: "spawned", sessionId });
 
                 // Send the initial prompt (don't await — it streams)
                 void client.prompt(sessionId, task);
 
                 return { name, status: "spawned", task };
               } catch (err: any) {
-                console.error(`[orchestrator] spawnAgent error:`, err);
+                log("tool_result", "spawnAgent error", { name, error: err.message });
                 return { error: err.message };
               }
             },
@@ -220,13 +229,17 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
               message: z.string().describe("The follow-up message to send"),
             }),
             execute: async ({ name, message }) => {
+              log("tool_call", "messageAgent", { name, message });
               const agent = this.agents.get(name);
               if (!agent) {
-                return { error: `Agent "${name}" not found. Active agents: ${Array.from(this.agents.keys()).join(", ")}` };
+                const err = { error: `Agent "${name}" not found. Active agents: ${Array.from(this.agents.keys()).join(", ")}` };
+                log("tool_result", "messageAgent error", err);
+                return err;
               }
               try {
                 this.callbacks.onIoLine("system", `Message to ${name}: ${message}`);
                 await agent.client.prompt(agent.sessionId, message);
+                log("tool_result", "messageAgent", { name, status: "message_sent" });
                 return { name, status: "message_sent" };
               } catch (err: any) {
                 return { error: err.message };
@@ -239,8 +252,10 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
               text: z.string().describe("The message to speak to the user"),
             }),
             execute: async ({ text }) => {
+              log("tool_call", "respondToUser", { text });
               this.callbacks.onText(text);
               this.callbacks.onIoLine("misty", text);
+              log("outflow", "TTS response", { text });
               return { delivered: true };
             },
           }),
@@ -251,6 +266,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
               description: z.string().describe("Brief description of what the image shows"),
             }),
             execute: async ({ path: imgPath, description: alt }) => {
+              log("tool_call", "displayImage", { path: imgPath, description: alt });
               const fullPath = path.resolve(SANDBOX_DIR, imgPath);
 
               // Security: ensure the resolved path is within sandbox
@@ -266,6 +282,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
               const url = `/sandbox/${imgPath}`;
               this.callbacks.onDisplayImage(url, alt);
               this.callbacks.onIoLine("misty", `[image: ${alt}]`);
+              log("tool_result", "displayImage", { displayed: true, url });
               return { displayed: true, url };
             },
           }),
@@ -275,6 +292,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
               filename: z.string().optional().describe("Optional filename for the snapshot (e.g. 'photo.jpg'). Defaults to a timestamped name."),
             }),
             execute: async ({ filename }) => {
+              log("tool_call", "takeSnapshot", { filename });
               try {
                 this.callbacks.onIoLine("system", "Capturing webcam snapshot...");
 
@@ -290,9 +308,10 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                 fs.writeFileSync(fullPath, buffer);
 
                 this.callbacks.onIoLine("system", `Snapshot saved: ${safeName}`);
+                log("tool_result", "takeSnapshot", { saved: true, path: safeName, size: buffer.length });
                 return { saved: true, path: safeName, size: buffer.length };
               } catch (err: any) {
-                console.error("[orchestrator] takeSnapshot error:", err);
+                log("tool_result", "takeSnapshot error", { error: err.message });
                 return { error: err.message };
               }
             },
@@ -302,17 +321,44 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
       });
 
       let fullText = "";
-      for await (const chunk of result.textStream) {
-        fullText += chunk;
+      for await (const part of result.fullStream) {
+        switch (part.type) {
+          case "text-delta":
+            if (part.textDelta) fullText += part.textDelta;
+            break;
+          case "tool-call":
+            log("llm_response", "LLM tool_call", {
+              toolName: part.toolName,
+              args: part.args,
+            });
+            break;
+          case "tool-result":
+            log("llm_response", "LLM tool_result", {
+              toolName: part.toolName,
+              result: part.result,
+            });
+            break;
+          case "error":
+            log("system", "LLM stream error", { error: part.error });
+            break;
+          default:
+            break;
+        }
       }
 
       if (fullText.trim()) {
+        log("llm_response", "LLM text output", { text: fullText.trim() });
         this.callbacks.onText(fullText.trim());
         this.callbacks.onIoLine("misty", fullText.trim());
-        this.history.push({ role: "assistant", content: fullText.trim() });
+      }
+
+      // Persist the full multi-step conversation (tool calls + results) into history
+      const steps = await result.steps;
+      for (const step of steps) {
+        this.history.push(...step.response.messages);
       }
     } catch (err) {
-      console.error("[orchestrator] error:", err);
+      log("system", "orchestrator error", { error: String(err) });
       this.callbacks.onError(err instanceof Error ? err : new Error(String(err)));
     } finally {
       this.processing = false;
