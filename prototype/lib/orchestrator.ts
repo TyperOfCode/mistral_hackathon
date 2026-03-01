@@ -305,9 +305,15 @@ ${task}
 
 ## Important Guidelines
 - You have full context from the conversation above — get started immediately.
-- Send progress updates frequently. After completing each significant step, briefly say what you did and what you're doing next (e.g. "Created the project structure, now installing dependencies...").
+- Send progress updates frequently. After completing each significant step, briefly say what you did and what you're doing next (e.g. "Created the HTML file, now adding the JavaScript logic...").
 - Don't go silent for long stretches — the user is watching live and needs to see progress.
-- Work in the shared sandbox directory.`;
+- Work in the shared sandbox directory.
+
+## CRITICAL: Project Coding Rules
+- Build everything as a **single, self-contained HTML file** with inline \`<style>\` and \`<script>\` tags. No separate .css or .js files, no build steps, no frameworks that need bundling.
+- **NEVER start an HTTP server or dev server.** No \`npm run dev\`, no \`python -m http.server\`, no \`live-server\`, no \`npx serve\`, etc. Servers are not needed.
+- The user will open the HTML file directly in their browser via a **file:// URL**. Make sure the file works when opened this way.
+- External CDN links (libraries, fonts, etc.) are fine, but the project itself must be a single .html file.`;
 
                 // Send the initial prompt (don't await — it streams)
                 void client.prompt(sessionId, agentPrompt);
