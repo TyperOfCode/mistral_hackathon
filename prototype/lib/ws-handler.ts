@@ -5,6 +5,7 @@ import { Orchestrator } from "./orchestrator.js";
 import { MessageQueue } from "./message-queue.js";
 import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
 import { log } from "./logger.js";
+import { TtsClient } from "./tts-client.js";
 
 const WAKE_WORD = "misty";
 const WAKE_TIMEOUT_MS = 3000;
@@ -55,6 +56,7 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
   console.log("[ws-handler] new browser connection");
 
   const queue = new MessageQueue();
+  const tts = new TtsClient();
 
   const send = (msg: ServerMsg) => {
     if (ws.readyState === WebSocket.OPEN) {
@@ -68,16 +70,23 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
   // --- Wake word state ---
   let isAwake = false;
   let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+  let orchestratorBusy = false;
 
   function setAwake(awake: boolean): void {
     if (isAwake === awake) return;
     isAwake = awake;
     console.log(`[ws-handler] wake state: ${awake ? "AWAKE" : "ASLEEP"}`);
     send({ type: "wake_state", awake });
+    if (awake) {
+      tts.stop();
+      send({ type: "tts_stop" });
+    }
   }
 
   function renewWakeTimer(): void {
     if (wakeTimer) clearTimeout(wakeTimer);
+    // Don't start the sleep countdown while the orchestrator is busy
+    if (orchestratorBusy) return;
     wakeTimer = setTimeout(() => {
       setAwake(false);
     }, WAKE_TIMEOUT_MS);
@@ -133,8 +142,11 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
 
   // --- Orchestrator ---
   const orchestrator = new Orchestrator(apiKey, queue, {
-    onText: (_text) => {
-      // TTS placeholder — display is handled by onIoLine
+    onText: async (text) => {
+      const audio = await tts.speak(text);
+      if (audio) {
+        send({ type: "tts_audio", audio });
+      }
     },
     onIoLine: (source, text) => {
       send({ type: "io_line", source, text });
@@ -143,6 +155,19 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
       send({ type: "display_image", url, alt });
     },
     onRequestSnapshot: () => requestSnapshot(),
+    onStatusUpdate: (entity, state, label) => {
+      send({ type: "status_update", entity, state, label } as any);
+    },
+    onBusyStateChange: (busy) => {
+      orchestratorBusy = busy;
+      if (busy) {
+        // Orchestrator is processing — clear any pending sleep timer
+        if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
+      } else if (isAwake) {
+        // Orchestrator finished — start the sleep countdown
+        renewWakeTimer();
+      }
+    },
     onError: (err) => {
       send({ type: "error", text: err.message });
     },
@@ -238,6 +263,7 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
   ws.on("close", () => {
     console.log("[ws-handler] browser connection closed");
     browserClients.delete(ws);
+    tts.stop();
     voxtral.close();
     orchestrator.closeAll();
   });

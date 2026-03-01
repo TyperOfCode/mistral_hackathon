@@ -13,6 +13,8 @@ export interface OrchestratorCallbacks {
   onIoLine: (source: string, text: string) => void;
   onDisplayImage: (url: string, alt: string) => void;
   onRequestSnapshot: () => Promise<string>; // returns base64 JPEG data
+  onStatusUpdate: (entity: string, state: string, label?: string) => void;
+  onBusyStateChange: (busy: boolean) => void;
   onError: (err: Error) => void;
 }
 
@@ -90,6 +92,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
     if (this.queue.length === 0) return;
 
     this.processing = true;
+    this.callbacks.onBusyStateChange(true);
 
     try {
       const messages = this.queue.drain();
@@ -105,6 +108,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
         latestUserMessage: formatted,
       });
 
+      this.callbacks.onStatusUpdate("orchestrator", "thinking", "Misty is thinking...");
 
       const result = streamText({
         model: this.mistral("mistral-large-latest"),
@@ -197,6 +201,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                   const agent = this.agents.get(name);
                   if (agent) agent.status = status;
                   if (status === "completed" || status === "errored") {
+                    this.callbacks.onStatusUpdate(`agent:${name}`, status as "completed" | "errored");
                     this.enqueue(`agent:${name}`, `Agent ${name} ${status}.`);
                   }
                 });
@@ -209,6 +214,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                 await client.initialize();
                 const sessionId = await client.createSession(SANDBOX_DIR);
                 this.agents.set(name, { client, sessionId, name, task, status: "running" });
+                this.callbacks.onStatusUpdate(`agent:${name}`, "working", `${name} is working...`);
 
                 this.callbacks.onIoLine("system", `Spawned agent "${name}": ${task}`);
                 log("tool_result", "spawnAgent", { name, status: "spawned", sessionId });
@@ -343,18 +349,18 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
       for await (const part of result.fullStream) {
         switch (part.type) {
           case "text-delta":
-            if (part.textDelta) fullText += part.textDelta;
+            if (part.text) fullText += part.text;
             break;
           case "tool-call":
             log("llm_response", "LLM tool_call", {
               toolName: part.toolName,
-              args: part.args,
+              args: (part as any).input ?? (part as any).args,
             });
             break;
           case "tool-result":
             log("llm_response", "LLM tool_result", {
               toolName: part.toolName,
-              result: part.result,
+              result: (part as any).output ?? (part as any).result,
             });
             break;
           case "error":
@@ -376,11 +382,14 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
       for (const step of steps) {
         this.history.push(...step.response.messages);
       }
+      this.callbacks.onStatusUpdate("orchestrator", "idle");
     } catch (err) {
+      this.callbacks.onStatusUpdate("orchestrator", "idle");
       log("system", "orchestrator error", { error: String(err) });
       this.callbacks.onError(err instanceof Error ? err : new Error(String(err)));
     } finally {
       this.processing = false;
+      this.callbacks.onBusyStateChange(false);
 
       // If new messages arrived while we were processing, process them
       if (this.queue.length > 0) {

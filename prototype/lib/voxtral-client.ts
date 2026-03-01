@@ -19,6 +19,7 @@ export class VoxtralClient extends EventEmitter {
   private apiKey: string;
   private connection: RealtimeConnection | null = null;
   private client: RealtimeTranscription;
+  private intentionalClose = false;
 
   constructor(apiKey: string) {
     super();
@@ -27,6 +28,7 @@ export class VoxtralClient extends EventEmitter {
   }
 
   async connect(): Promise<void> {
+    this.intentionalClose = false;
     try {
       this.connection = await this.client.connect(MODEL, {
         audioFormat: {
@@ -60,7 +62,9 @@ export class VoxtralClient extends EventEmitter {
     } finally {
       console.log("[voxtral] disconnected");
       this.connection = null;
-      this.emit("close");
+      if (!this.intentionalClose) {
+        this.emit("close");
+      }
     }
   }
 
@@ -123,6 +127,7 @@ export class VoxtralClient extends EventEmitter {
   }
 
   close(): void {
+    this.intentionalClose = true;
     if (this.connection) {
       this.connection.close().catch(() => {});
       this.connection = null;

@@ -1,8 +1,10 @@
-.env*
-prototype/sandbox/*
-!prototype/sandbox/.gitkeep
-!prototype/sandbox/store
-!prototype/sandbox/inspo
+.env.local
+.env
+sandbox/*
+!sandbox/.gitkeep
+!sandbox/store
+!sandbox/inspo
+prototype/sandbox/
 vibe-home/.env
 # Credentials
 .env

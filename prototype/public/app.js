@@ -1,5 +1,5 @@
-// Misty — client-side app
-// Single IO panel: user speech + orchestrator responses + agent output in one stream
+// Misty — AR HUD client
+// Unified IO stream with processing indicators
 
 (function () {
   "use strict";
@@ -13,18 +13,13 @@
   let errorTimeout = null;
 
   // IO lines — unified stream
-  // Each entry: { source, text, ts } or { source, text, ts, image: { url, alt } }
   let ioLines = [];
   const MAX_IO_LINES = 200;
 
   // Transcript state
   let partialBuffer = "";
-
-  // Silence detection state (client-side)
-  const SILENCE_DELAY_MS = 1500;
+  const SILENCE_DELAY_MS = 1000;
   let silenceTimer = null;
-
-  // Track unsent user transcript segments
   let unsentTexts = [];
 
   // --- Glasses frame state ---
@@ -38,6 +33,20 @@
   let glassesTimeoutTimer = null;
   let isGlassesActive = false;
 
+  // Status tracking
+  let statuses = new Map(); // entity -> { state, label }
+
+  // TTS audio playback state
+  let currentAudio = null;
+  let ttsQueue = [];
+  let ttsPlaying = false;
+
+  // Processing / wake state
+  let isProcessing = false;
+  let processingTimeout = null;
+  let isAwake = false;
+  let lastRenderedLineCount = 0;
+
   // --- DOM refs ---
   const micIndicator = document.getElementById("mic-indicator");
   const ioPanel = document.getElementById("io-panel");
@@ -45,41 +54,55 @@
   const errorDisplay = document.getElementById("error-display");
   const wakeIndicator = document.getElementById("wake-indicator");
   const sourceIndicator = document.getElementById("source-indicator");
+  const statusBar = document.getElementById("status-bar");
+
+  // --- Processing indicator ---
+  function setProcessing(val) {
+    if (isProcessing === val) return;
+    isProcessing = val;
+    clearTimeout(processingTimeout);
+    if (val) {
+      processingTimeout = setTimeout(function () { setProcessing(false); }, 15000);
+    }
+    ioPanel.classList.toggle("processing", val);
+    renderIoLines();
+  }
+
+  // --- Snapshot debug filter ---
+  function isSnapshotDebug(source, text) {
+    if (source === "system") {
+      if (text.indexOf("Capturing webcam snapshot") !== -1) return true;
+      if (text.indexOf("Snapshot saved:") === 0) return true;
+    }
+    if (text.indexOf("[tool] takeSnapshot") === 0) return true;
+    return false;
+  }
 
   // --- Audio Capture ---
   async function initAudio() {
     try {
       micStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          sampleRate: 16000,
-        },
+        audio: { echoCancellation: true, noiseSuppression: true, sampleRate: 16000 },
       });
 
-      micIndicator.className = "mic-on";
+      micIndicator.classList.remove("mic-on", "mic-off");
+      micIndicator.classList.add("mic-on");
 
       audioCtx = new AudioContext({ sampleRate: 16000 });
-
       const actualRate = audioCtx.sampleRate;
-      console.log(`Audio context sample rate: ${actualRate}`);
+      console.log("Audio context sample rate: " + actualRate);
 
       await audioCtx.audioWorklet.addModule("/audio-worklet-processor.js");
 
       const source = audioCtx.createMediaStreamSource(micStream);
       const worklet = new AudioWorkletNode(audioCtx, "pcm-processor");
 
-      worklet.port.onmessage = (e) => {
+      worklet.port.onmessage = function (e) {
         if (e.data.type === "audio_chunk") {
           let samples = e.data.samples;
-
-          if (actualRate !== 16000) {
-            samples = downsample(samples, actualRate, 16000);
-          }
-
+          if (actualRate !== 16000) samples = downsample(samples, actualRate, 16000);
           const pcm16 = float32ToInt16(samples);
           const base64 = arrayBufferToBase64(pcm16.buffer);
-
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "audio_data", audio: base64 }));
           }
@@ -90,7 +113,8 @@
       worklet.connect(audioCtx.destination);
     } catch (err) {
       console.error("Mic error:", err);
-      micIndicator.className = "mic-off";
+      micIndicator.classList.remove("mic-on", "mic-off");
+      micIndicator.classList.add("mic-off");
       showError("Microphone access denied");
     }
   }
@@ -99,9 +123,7 @@
     const ratio = fromRate / toRate;
     const newLen = Math.floor(samples.length / ratio);
     const result = new Float32Array(newLen);
-    for (let i = 0; i < newLen; i++) {
-      result[i] = samples[Math.floor(i * ratio)];
-    }
+    for (let i = 0; i < newLen; i++) result[i] = samples[Math.floor(i * ratio)];
     return result;
   }
 
@@ -117,23 +139,19 @@
   function arrayBufferToBase64(buffer) {
     const bytes = new Uint8Array(buffer);
     let binary = "";
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
     return btoa(binary);
   }
 
   // --- WebSocket ---
   function connectWS() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws = new WebSocket(proto + "//" + location.host + "/ws");
     ws.binaryType = "arraybuffer";
 
-    ws.onopen = () => {
-      console.log("WebSocket connected");
-    };
+    ws.onopen = function () { console.log("WebSocket connected"); };
 
-    ws.onmessage = (e) => {
+    ws.onmessage = function (e) {
       // Binary data = JPEG frame from glasses
       if (e.data instanceof ArrayBuffer) {
         handleGlassesFrame(e.data);
@@ -141,21 +159,18 @@
       }
 
       try {
-        const msg = JSON.parse(e.data);
-        handleServerMessage(msg);
+        handleServerMessage(JSON.parse(e.data));
       } catch (err) {
         console.error("Bad WS message:", err);
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = function () {
       console.log("WebSocket disconnected, reconnecting in 2s...");
       setTimeout(connectWS, 2000);
     };
 
-    ws.onerror = (err) => {
-      console.error("WebSocket error:", err);
-    };
+    ws.onerror = function (err) { console.error("WebSocket error:", err); };
   }
 
   // --- Glasses frame handling ---
@@ -209,16 +224,18 @@
       if (glassesFrameEl) glassesFrameEl.style.display = "block";
       if (webcamEl) webcamEl.style.display = "none";
       if (sourceIndicator) {
-        sourceIndicator.className = "source-glasses";
-        sourceIndicator.querySelector(".source-label").textContent = "GLASSES";
+        sourceIndicator.classList.remove("source-webcam");
+        sourceIndicator.classList.add("source-glasses");
+        sourceIndicator.querySelector("span").textContent = "GLASSES";
       }
     } else {
       // Fall back to webcam
       if (glassesFrameEl) glassesFrameEl.style.display = "none";
       if (webcamEl) webcamEl.style.display = "block";
       if (sourceIndicator) {
-        sourceIndicator.className = "source-webcam";
-        sourceIndicator.querySelector(".source-label").textContent = "WEBCAM";
+        sourceIndicator.classList.remove("source-glasses");
+        sourceIndicator.classList.add("source-webcam");
+        sourceIndicator.querySelector("span").textContent = "WEBCAM";
       }
       console.log("[glasses] No frames for " + GLASSES_TIMEOUT_MS + "ms, falling back to webcam");
     }
@@ -226,48 +243,96 @@
 
   function handleServerMessage(msg) {
     switch (msg.type) {
-      case "transcription":
-        handleTranscription(msg);
-        break;
-      case "io_line":
-        handleIoLine(msg);
-        break;
-      case "display_image":
-        handleDisplayImage(msg);
-        break;
-      case "request_snapshot":
-        handleRequestSnapshot(msg);
-        break;
-      case "wake_state":
-        handleWakeState(msg);
-        break;
-      case "error":
-        showError(msg.text);
-        break;
+      case "transcription":    handleTranscription(msg); break;
+      case "io_line":          handleIoLine(msg); break;
+      case "display_image":    handleDisplayImage(msg); break;
+      case "request_snapshot": handleRequestSnapshot(msg); break;
+      case "wake_state":       handleWakeState(msg); break;
+      case "status_update":    handleStatusUpdate(msg); break;
+      case "tts_audio":        handleTtsAudio(msg); break;
+      case "tts_stop":         handleTtsStop(); break;
+      case "error":            showError(msg.text); break;
     }
   }
 
   // --- Wake state ---
   function handleWakeState(msg) {
-    wakeIndicator.className = msg.awake ? "awake" : "asleep";
+    isAwake = msg.awake;
+    wakeIndicator.classList.remove("awake", "asleep");
+    wakeIndicator.classList.add(isAwake ? "awake" : "asleep");
+    if (msg.awake) {
+      handleTtsStop();
+    }
+  }
+
+  // --- Status updates ---
+  function handleStatusUpdate(msg) {
+    if (msg.state === "idle" || msg.state === "completed" || msg.state === "errored") {
+      statuses.delete(msg.entity);
+    } else {
+      statuses.set(msg.entity, { state: msg.state, label: msg.label || msg.entity });
+    }
+    renderStatusBar();
+  }
+
+  function renderStatusBar() {
+    // Remove existing status chips (preserve permanent pills: wake, mic, source)
+    var existingChips = statusBar.querySelectorAll(".status-chip");
+    for (var i = 0; i < existingChips.length; i++) {
+      existingChips[i].remove();
+    }
+
+    for (var entry of statuses) {
+      var state = entry[1].state;
+      var label = entry[1].label;
+      var chip = document.createElement("div");
+      chip.className = "status-chip status-" + state;
+      var dot = document.createElement("div");
+      dot.className = "status-dot";
+      chip.appendChild(dot);
+      var span = document.createElement("span");
+      span.className = "status-label";
+      span.textContent = label;
+      chip.appendChild(span);
+      statusBar.appendChild(chip);
+    }
   }
 
   // --- IO Line handling ---
   function handleIoLine(msg) {
+    // Filter snapshot debug messages (still logged to console)
+    if (isSnapshotDebug(msg.source, msg.text)) {
+      console.log("[filtered] " + msg.source + ": " + msg.text);
+      return;
+    }
+
+    // Hide thinking indicator on substantive content
+    if (isProcessing) {
+      const src = msg.source;
+      const txt = msg.text;
+      const isContent = (src === "misty" || src.indexOf("agent:") === 0) && txt.charAt(0) !== "[";
+      const isDone = txt.indexOf("[status: completed]") !== -1 || txt.indexOf("[status: errored]") !== -1;
+      if (isContent || isDone) setProcessing(false);
+    }
+
     appendIoLine(msg.source, msg.text);
   }
 
   function appendIoLine(source, text, extra) {
-    const entry = { source, text, ts: Date.now() };
-    if (extra) Object.assign(entry, extra);
+    const entry = { source: source, text: text, ts: Date.now() };
+    if (extra) {
+      for (const k in extra) entry[k] = extra[k];
+    }
     ioLines.push(entry);
     if (ioLines.length > MAX_IO_LINES) {
+      const overflow = ioLines.length - MAX_IO_LINES;
       ioLines = ioLines.slice(-MAX_IO_LINES);
+      lastRenderedLineCount = Math.max(0, lastRenderedLineCount - overflow);
     }
     renderIoLines();
   }
 
-  // --- Display image handling ---
+  // --- Display image ---
   function handleDisplayImage(msg) {
     appendIoLine("misty", msg.alt || "Image", { image: { url: msg.url, alt: msg.alt || "" } });
   }
@@ -279,9 +344,7 @@
       resetSilenceTimer();
     } else {
       const finalText = msg.text || partialBuffer;
-      if (finalText.trim().length > 0) {
-        unsentTexts.push(finalText.trim());
-      }
+      if (finalText.trim().length > 0) unsentTexts.push(finalText.trim());
       partialBuffer = "";
       resetSilenceTimer();
     }
@@ -290,16 +353,13 @@
 
   function resetSilenceTimer() {
     clearTimeout(silenceTimer);
-    silenceTimer = setTimeout(() => {
-      sendBuffered();
-    }, SILENCE_DELAY_MS);
+    silenceTimer = setTimeout(function () { sendBuffered(); }, SILENCE_DELAY_MS);
   }
 
   function sendBuffered() {
     clearTimeout(silenceTimer);
 
-    // Collect unsent texts + current partial buffer
-    const parts = [...unsentTexts];
+    const parts = unsentTexts.slice();
     if (partialBuffer.trim().length > 0) {
       parts.push(partialBuffer.trim());
       partialBuffer = "";
@@ -310,56 +370,160 @@
 
     if (text.length === 0) return;
 
-    // Show user message in IO panel
     appendIoLine("user", text);
 
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "send_text", text }));
+      ws.send(JSON.stringify({ type: "send_text", text: text }));
+      if (isAwake) setProcessing(true);
     }
   }
 
+  // --- TTS Audio Playback ---
+  function handleTtsAudio(msg) {
+    ttsQueue.push(msg.audio);
+    if (!ttsPlaying) {
+      playNextTts();
+    }
+  }
+
+  function playNextTts() {
+    if (ttsQueue.length === 0) {
+      ttsPlaying = false;
+      return;
+    }
+    ttsPlaying = true;
+    var base64 = ttsQueue.shift();
+    var blob = base64ToBlob(base64, "audio/mpeg");
+    var url = URL.createObjectURL(blob);
+    currentAudio = new Audio(url);
+    currentAudio.onended = function () {
+      URL.revokeObjectURL(url);
+      currentAudio = null;
+      playNextTts();
+    };
+    currentAudio.onerror = function () {
+      URL.revokeObjectURL(url);
+      currentAudio = null;
+      playNextTts();
+    };
+    currentAudio.play().catch(function () {
+      currentAudio = null;
+      playNextTts();
+    });
+  }
+
+  function handleTtsStop() {
+    ttsQueue = [];
+    if (currentAudio) {
+      currentAudio.pause();
+      currentAudio.src = "";
+      currentAudio = null;
+    }
+    ttsPlaying = false;
+  }
+
+  function base64ToBlob(base64, mimeType) {
+    var bytes = atob(base64);
+    var arr = new Uint8Array(bytes.length);
+    for (var i = 0; i < bytes.length; i++) {
+      arr[i] = bytes.charCodeAt(i);
+    }
+    return new Blob([arr], { type: mimeType });
+  }
+
   // --- Render IO lines ---
+  // Uses safe DOM-based escaping via esc() for all dynamic content.
+  // All structural markup is static strings, never user-controlled.
   function renderIoLines() {
-    let html = "";
+    const fragments = [];
 
-    for (const line of ioLines) {
+    for (let i = 0; i < ioLines.length; i++) {
+      const line = ioLines[i];
       const sourceClass = "source-" + line.source.replace(/:/g, "-");
+      const isMeta = /^\[(tool|status|error)\b/.test(line.text);
+      const isNew = i >= lastRenderedLineCount;
+
+      const div = document.createElement("div");
+      div.className = "io-line " + sourceClass + (isMeta ? " meta-line" : "") + (isNew ? " new" : "");
+
+      const sourceSpan = document.createElement("span");
+      sourceSpan.className = "io-source";
+      sourceSpan.textContent = line.source;
+      div.appendChild(sourceSpan);
+
       if (line.image) {
-        html += `<div class="io-line ${sourceClass} io-image-line"><span class="io-source">${escapeHtml(line.source)}</span><img src="${escapeHtml(line.image.url)}" alt="${escapeHtml(line.image.alt)}" class="io-image" loading="lazy" /><span class="io-image-caption">${escapeHtml(line.image.alt)}</span></div>`;
+        div.classList.add("io-image-line");
+        const img = document.createElement("img");
+        img.className = "io-image";
+        img.src = line.image.url;
+        img.alt = line.image.alt;
+        img.loading = "lazy";
+        div.appendChild(img);
+
+        const caption = document.createElement("span");
+        caption.className = "io-image-caption";
+        caption.textContent = line.image.alt;
+        div.appendChild(caption);
       } else {
-        html += `<div class="io-line ${sourceClass}"><span class="io-source">${escapeHtml(line.source)}</span>${escapeHtml(line.text)}</div>`;
+        div.appendChild(document.createTextNode(line.text));
       }
+
+      fragments.push(div);
     }
 
-    // Show unsent transcript lines
-    for (const text of unsentTexts) {
-      html += `<div class="io-line unsent"><span class="io-source">you</span>${escapeHtml(text)}</div>`;
+    lastRenderedLineCount = ioLines.length;
+
+    // Unsent transcript segments
+    for (let j = 0; j < unsentTexts.length; j++) {
+      const div = document.createElement("div");
+      div.className = "io-line unsent";
+      const src = document.createElement("span");
+      src.className = "io-source";
+      src.textContent = "you";
+      div.appendChild(src);
+      div.appendChild(document.createTextNode(unsentTexts[j]));
+      fragments.push(div);
     }
 
-    // Show current partial buffer
+    // Current partial buffer
     if (partialBuffer.trim().length > 0) {
-      html += `<div class="io-line partial"><span class="io-source">you</span>${escapeHtml(partialBuffer)}</div>`;
+      const div = document.createElement("div");
+      div.className = "io-line partial";
+      const src = document.createElement("span");
+      src.className = "io-source";
+      src.textContent = "you";
+      div.appendChild(src);
+      div.appendChild(document.createTextNode(partialBuffer));
+      fragments.push(div);
     }
 
-    ioLinesEl.innerHTML = html;
+    // Thinking indicator
+    if (isProcessing) {
+      const thinking = document.createElement("div");
+      thinking.className = "thinking-line";
+      const arc = document.createElement("div");
+      arc.className = "thinking-arc";
+      thinking.appendChild(arc);
+      const label = document.createElement("span");
+      label.className = "thinking-text";
+      label.textContent = "processing";
+      thinking.appendChild(label);
+      fragments.push(thinking);
+    }
+
+    // Replace contents
+    ioLinesEl.replaceChildren.apply(ioLinesEl, fragments);
     ioPanel.scrollTop = ioPanel.scrollHeight;
   }
 
   // --- Error display ---
   function showError(text) {
     errorDisplay.textContent = text;
-    errorDisplay.classList.remove("hidden");
-
+    errorDisplay.classList.add("visible");
     clearTimeout(errorTimeout);
-    errorTimeout = setTimeout(() => {
-      errorDisplay.classList.add("hidden");
+    errorTimeout = setTimeout(function () {
+      errorDisplay.classList.remove("visible");
     }, 5000);
-  }
-
-  function escapeHtml(str) {
-    const div = document.createElement("div");
-    div.textContent = str;
-    return div.innerHTML;
   }
 
   // --- Webcam ---
@@ -379,7 +543,6 @@
 
   function handleRequestSnapshot(msg) {
     if (!videoEl || !videoStream) {
-      // No webcam — send error back as empty data
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "snapshot_data", id: msg.id, data: "" }));
       }
@@ -389,12 +552,8 @@
     const canvas = document.createElement("canvas");
     canvas.width = videoEl.videoWidth;
     canvas.height = videoEl.videoHeight;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(videoEl, 0, 0);
-
-    // Convert to JPEG base64 (strip the data:image/jpeg;base64, prefix)
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
-    const base64 = dataUrl.split(",")[1];
+    canvas.getContext("2d").drawImage(videoEl, 0, 0);
+    const base64 = canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
 
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "snapshot_data", id: msg.id, data: base64 }));
