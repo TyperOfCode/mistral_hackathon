@@ -1,4 +1,5 @@
-.env*
+.env.local
+.env
 sandbox/*
 !sandbox/.gitkeep
 !sandbox/store

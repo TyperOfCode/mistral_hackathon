@@ -4,35 +4,36 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Misty</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@300;400;500;600&family=Outfit:wght@300;400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <!-- Webcam background -->
   <video id="webcam" autoplay playsinline muted></video>
 
   <div id="hud">
-    <!-- Mic indicator (top-right) -->
-    <div id="mic-indicator" class="mic-off" title="Microphone">
-      <div class="mic-dot"></div>
-      <span class="mic-label">MIC</span>
+    <div class="hud-corner tl"></div>
+    <div class="hud-corner tr"></div>
+    <div class="hud-corner bl"></div>
+    <div class="hud-corner br"></div>
+
+    <div id="status-bar">
+      <div id="wake-indicator" class="status-pill asleep">
+        <div class="status-dot"></div>
+        <span>MISTY</span>
+      </div>
+      <div id="mic-indicator" class="status-pill mic-off">
+        <div class="status-dot"></div>
+        <span>MIC</span>
+      </div>
     </div>
 
-    <!-- Wake state indicator -->
-    <div id="wake-indicator" class="asleep">
-      <div class="wake-dot"></div>
-      <span class="wake-label">MISTY</span>
-    </div>
-
-    <!-- Single IO panel -->
     <div id="io-panel">
       <div id="io-lines"></div>
     </div>
 
-    <!-- Status bar -->
-    <div id="status-bar" class="hidden"></div>
-
-    <!-- Error display -->
-    <div id="error-display" class="hidden"></div>
+    <div id="error-display"></div>
   </div>
 
   <script src="/app.js"></script>

@@ -5,6 +5,7 @@ import { Orchestrator } from "./orchestrator.js";
 import { MessageQueue } from "./message-queue.js";
 import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
 import { log } from "./logger.js";
+import { TtsClient } from "./tts-client.js";
 
 const WAKE_WORD = "misty";
 const WAKE_TIMEOUT_MS = 3000;
@@ -14,6 +15,7 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
   console.log("[ws-handler] new connection");
 
   const queue = new MessageQueue();
+  const tts = new TtsClient();
 
   const send = (msg: ServerMsg) => {
     if (ws.readyState === WebSocket.OPEN) {
@@ -34,6 +36,10 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     isAwake = awake;
     console.log(`[ws-handler] wake state: ${awake ? "AWAKE" : "ASLEEP"}`);
     send({ type: "wake_state", awake });
+    if (awake) {
+      tts.stop();
+      send({ type: "tts_stop" });
+    }
   }
 
   function renewWakeTimer(): void {
@@ -95,8 +101,11 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
 
   // --- Orchestrator ---
   const orchestrator = new Orchestrator(apiKey, queue, {
-    onText: (_text) => {
-      // TTS placeholder — display is handled by onIoLine
+    onText: async (text) => {
+      const audio = await tts.speak(text);
+      if (audio) {
+        send({ type: "tts_audio", audio });
+      }
     },
     onIoLine: (source, text) => {
       send({ type: "io_line", source, text });
@@ -191,6 +200,7 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
   // --- Cleanup ---
   ws.on("close", () => {
     console.log("[ws-handler] connection closed");
+    tts.stop();
     voxtral.close();
     orchestrator.closeAll();
   });
