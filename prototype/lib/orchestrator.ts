@@ -23,6 +23,22 @@ const SANDBOX_DIR = path.resolve(
   "../sandbox"
 );
 
+const SKILLS_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../vibe-home/skills"
+);
+
+/** Load skill content from SKILL.md, stripping YAML frontmatter */
+function loadSkill(name: string): string | null {
+  const skillPath = path.join(SKILLS_DIR, name, "SKILL.md");
+  if (!fs.existsSync(skillPath)) return null;
+  const raw = fs.readFileSync(skillPath, "utf-8");
+  // Strip YAML frontmatter (--- ... ---)
+  return raw.replace(/^---[\s\S]*?---\n*/, "").trim();
+}
+
+const GAME_CREATOR_SKILL = loadSkill("game-creator");
+
 export class Orchestrator {
   private mistral;
   private history: ModelMessage[] = [];
@@ -30,6 +46,7 @@ export class Orchestrator {
   private queue: MessageQueue;
   private processing = false;
   private callbacks: OrchestratorCallbacks;
+  private pendingSnapshotBase64: string | null = null;
 
   constructor(apiKey: string, queue: MessageQueue, callbacks: OrchestratorCallbacks) {
     this.mistral = createMistral({ apiKey });
@@ -67,7 +84,7 @@ Working directory: ./sandbox (all agents share this workspace)
 - Respond to the user IMMEDIATELY with respondToUser — even a quick "On it!" BEFORE you've figured out the full plan. The user is watching a blank screen otherwise.
 - Call respondToUser and spawnAgent in the SAME step — don't overthink, acknowledge and act simultaneously.
 - Keep your task prompts SHORT (1-2 sentences max). Agents automatically receive the full conversation history, so they already know what the user asked for. Just tell them what to do, e.g. "Build the React todo app the user described" or "Add dark mode to the existing project".
-- Note: takeSnapshot only displays the photo to the user. You CANNOT see images — never describe or comment on what a snapshot looks like.
+- When using takeSnapshot: just call it and give a brief acknowledgment like "Let me take a look." Do NOT describe or guess what's in the image — the system will show you the image in a follow-up step and you'll describe it then.
 
 ## Agent Capabilities
 Each agent is a fully autonomous coding agent that can:
@@ -85,6 +102,9 @@ ALL projects MUST follow these rules — include them when spawning agents:
 - If the user needs to open the result in a browser, use a **file:// URL** (e.g. file:///path/to/sandbox/project/index.html).
 - External resources (CDN libraries, Google Fonts, etc.) are fine as long as the HTML file itself is self-contained.
 
+## Game Requests
+When the user asks for a **game**, just include the word "game" in the agent's task (e.g. "Build a Snake game"). The system automatically injects detailed game-building rules into the agent's prompt. You do NOT need to add extra instructions about HTML files or game patterns — it's handled for you.
+
 ## Active Agents
 ${agentList}
 
@@ -94,7 +114,7 @@ ${agentList}
 - wait: Sleep for a number of seconds. You MUST use this whenever you need to give an agent time to finish before continuing. There is no way to detect agent completion automatically — you must wait and then check the agent's status in the Active Agents list.
 - respondToUser: Speak to the user via TTS. Use EARLY and OFTEN. Update them on progress — never leave them in silence.
 - displayImage: Show an image from sandbox on the user's display.
-- takeSnapshot: Capture a webcam photo and display it to the user. ONLY when the user explicitly asks for it — NEVER proactively. You CANNOT see the image yourself.
+- takeSnapshot: Capture a webcam photo. Call this when the user asks you to look at something, see what they're holding, etc. After capturing, just acknowledge briefly — you'll see the image in a follow-up and describe it then. Do NOT guess the contents.
 
 ## Workflow
 1. IMMEDIATELY call respondToUser to acknowledge ("Got it, spinning that up now!") AND spawnAgent in the same step. Speed matters more than a perfect plan.
@@ -103,7 +123,7 @@ ${agentList}
 4. When agents report back, tell the user the result with respondToUser RIGHT AWAY.
 5. If something needs correction, messageAgent with specific feedback.
 6. NEVER guess file paths — wait for agent to confirm.
-7. For snapshots: takeSnapshot captures and displays to the user. You cannot see the image yourself — do NOT pretend you can.
+7. For snapshots: call takeSnapshot, give a quick acknowledgment ("Let me take a look!"), then STOP. The image will be shown to you in a follow-up turn. NEVER guess or hallucinate image contents.
 
 Keep responses conversational and brief — they will be spoken aloud via TTS.`;
   }
@@ -151,6 +171,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
 
       this.callbacks.onStatusUpdate("orchestrator", "thinking", "Misty is thinking...");
 
+      let respondToUserCalled = false;
       const result = streamText({
         model: this.mistral("mistral-large-latest"),
         system: this.buildSystemPrompt(),
@@ -262,6 +283,14 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
 
                 // Build the full prompt: chat context + agent preamble + task
                 const chatContext = this.buildChatContext();
+
+                // Detect if this is a game-related task and inject skill content
+                const lowerTask = task.toLowerCase();
+                const isGameTask = /\bgame\b|snake|tetris|pong|breakout|platformer|arcade|puzzle game|card game/.test(lowerTask);
+                const skillSection = isGameTask && GAME_CREATOR_SKILL
+                  ? `\n\n## GAME CREATOR SKILL — FOLLOW EVERY RULE BELOW\n${GAME_CREATOR_SKILL}`
+                  : "";
+
                 const agentPrompt = `## Conversation Context
 Here is the conversation between the user and the orchestrator (Misty) so far. This gives you full context on what the user wants:
 
@@ -280,7 +309,8 @@ ${task}
 - Build everything as a **single, self-contained HTML file** with inline \`<style>\` and \`<script>\` tags. No separate .css or .js files, no build steps, no frameworks that need bundling.
 - **NEVER start an HTTP server or dev server.** No \`npm run dev\`, no \`python -m http.server\`, no \`live-server\`, no \`npx serve\`, etc. Servers are not needed.
 - The user will open the HTML file directly in their browser via a **file:// URL**. Make sure the file works when opened this way.
-- External CDN links (libraries, fonts, etc.) are fine, but the project itself must be a single .html file.`;
+- External CDN links (libraries, fonts, etc.) are fine, but the project itself must be a single .html file.
+- After creating the file, **read it back** and verify there are no syntax errors or bugs before reporting done.${skillSection}`;
 
                 // Send the initial prompt (don't await — it streams)
                 void client.prompt(sessionId, agentPrompt);
@@ -290,6 +320,12 @@ ${task}
                 log("tool_result", "spawnAgent error", { name, error: err.message });
                 return { error: err.message };
               }
+            },
+            toModelOutput: ({ output }) => {
+              if (output.error) {
+                return { type: "text" as const, value: `ERROR: spawnAgent failed — ${output.error}. Tell the user the agent failed to start and you'll try again or ask what they'd like to do.` };
+              }
+              return { type: "text" as const, value: `Agent "${output.name}" spawned successfully. It is now working on: ${output.task}` };
             },
           }),
           messageAgent: tool({
@@ -315,6 +351,12 @@ ${task}
                 return { error: err.message };
               }
             },
+            toModelOutput: ({ output }) => {
+              if (output.error) {
+                return { type: "text" as const, value: `ERROR: messageAgent failed — ${output.error}` };
+              }
+              return { type: "text" as const, value: `Message sent to agent "${output.name}".` };
+            },
           }),
           respondToUser: tool({
             description: "Send a spoken response to the user. This will be spoken aloud via TTS.",
@@ -323,6 +365,7 @@ ${task}
             }),
             execute: async ({ text }) => {
               log("tool_call", "respondToUser", { text });
+              respondToUserCalled = true;
               this.callbacks.onText(text);
               this.callbacks.onIoLine("misty", text);
               log("outflow", "TTS response", { text });
@@ -355,9 +398,15 @@ ${task}
               log("tool_result", "displayImage", { displayed: true, url });
               return { displayed: true, url };
             },
+            toModelOutput: ({ output }) => {
+              if (output.error) {
+                return { type: "text" as const, value: `ERROR: displayImage failed — ${output.error}` };
+              }
+              return { type: "text" as const, value: `Image displayed to user: ${output.url}` };
+            },
           }),
           takeSnapshot: tool({
-            description: "Capture a photo from the user's webcam and save it to the sandbox directory. Use this when the user asks to take a picture, photo, snapshot, or wants you to see/use what the camera sees.",
+            description: "Capture a photo from the user's webcam. The image will be shown to you in a follow-up turn so you can describe it. Use this when the user asks you to look at something, identify what they're holding, etc.",
             inputSchema: z.object({
               filename: z.string().optional().describe("Optional filename for the snapshot (e.g. 'photo.jpg'). Defaults to a timestamped name."),
             }),
@@ -385,7 +434,11 @@ ${task}
 
                 this.callbacks.onIoLine("system", `Snapshot saved: snapshots/${safeName}`);
                 log("tool_result", "takeSnapshot", { saved: true, path: `snapshots/${safeName}`, size: buffer.length });
-                return { saved: true, path: `snapshots/${safeName}`, size: buffer.length, base64: base64Data };
+
+                // Store base64 for vision follow-up (image will be sent as a user message)
+                this.pendingSnapshotBase64 = base64Data;
+
+                return { saved: true, path: `snapshots/${safeName}`, size: buffer.length };
               } catch (err: any) {
                 log("tool_result", "takeSnapshot error", { error: err.message });
                 return { error: err.message };
@@ -396,11 +449,8 @@ ${task}
                 return { type: "text" as const, value: JSON.stringify(output) };
               }
               return {
-                type: "content" as const,
-                value: [
-                  { type: "text" as const, text: `Snapshot saved to ${output.path} (${output.size} bytes). The image is shown below.` },
-                  { type: "media" as const, mediaType: "image/jpeg" as const, data: output.base64 },
-                ],
+                type: "text" as const,
+                value: `Snapshot captured and saved to ${output.path}. The image is being processed — you will see it momentarily. Just give the user a brief acknowledgment like "Let me take a look!" Do NOT describe or guess what's in the image.`,
               };
             },
           }),
@@ -447,7 +497,8 @@ ${task}
         }
       }
 
-      if (fullText.trim()) {
+      // Only send accumulated text if respondToUser wasn't already called (prevents double response)
+      if (fullText.trim() && !respondToUserCalled) {
         log("llm_response", "LLM text output", { text: fullText.trim() });
         this.callbacks.onText(fullText.trim());
         this.callbacks.onIoLine("misty", fullText.trim());
@@ -458,6 +509,12 @@ ${task}
       for (const step of steps) {
         this.history.push(...step.response.messages);
       }
+
+      // Vision follow-up: if a snapshot was captured, send it to a vision model
+      if (this.pendingSnapshotBase64) {
+        await this.processVisionFollowup();
+      }
+
       this.callbacks.onStatusUpdate("orchestrator", "idle");
     } catch (err) {
       this.callbacks.onStatusUpdate("orchestrator", "idle");
@@ -471,6 +528,78 @@ ${task}
       if (this.queue.length > 0) {
         void this.processQueue();
       }
+    }
+  }
+
+  /** Send a captured snapshot to a vision-capable model and relay the description */
+  private async processVisionFollowup(): Promise<void> {
+    const base64 = this.pendingSnapshotBase64!;
+    this.pendingSnapshotBase64 = null;
+
+    log("llm_request", "sending snapshot to vision model", { model: "pixtral-large-latest" });
+    this.callbacks.onStatusUpdate("orchestrator", "thinking", "Misty is analyzing the image...");
+
+    // Inject the image as a user message so the vision model can see it
+    this.history.push({
+      role: "user",
+      content: [
+        { type: "text", text: "Here is the webcam snapshot you just captured. Describe what you see to the user using respondToUser. Be concise — your response will be spoken aloud via TTS." },
+        { type: "image", image: base64, mimeType: "image/jpeg" },
+      ],
+    } as any);
+
+    let respondCalled = false;
+    const result = streamText({
+      model: this.mistral("pixtral-large-latest"),
+      system: this.buildSystemPrompt(),
+      messages: this.history,
+      tools: {
+        respondToUser: tool({
+          description: "Send a spoken response to the user via TTS.",
+          inputSchema: z.object({
+            text: z.string().describe("The message to speak to the user"),
+          }),
+          execute: async ({ text }) => {
+            log("tool_call", "respondToUser (vision)", { text });
+            respondCalled = true;
+            this.callbacks.onText(text);
+            this.callbacks.onIoLine("misty", text);
+            log("outflow", "TTS response (vision)", { text });
+            return { delivered: true };
+          },
+        }),
+      },
+      stopWhen: stepCountIs(2),
+    });
+
+    let fullText = "";
+    for await (const part of result.fullStream) {
+      switch (part.type) {
+        case "text-delta":
+          if (part.text) fullText += part.text;
+          break;
+        case "tool-call":
+          log("llm_response", "vision tool_call", { toolName: part.toolName, args: (part as any).input ?? (part as any).args });
+          break;
+        case "tool-result":
+          log("llm_response", "vision tool_result", { toolName: part.toolName, result: (part as any).output ?? (part as any).result });
+          break;
+        case "error":
+          log("system", "vision stream error", { error: part.error });
+          break;
+      }
+    }
+
+    // Fallback: if the model output text directly instead of using respondToUser, send it
+    if (fullText.trim() && !respondCalled) {
+      log("llm_response", "vision text output", { text: fullText.trim() });
+      this.callbacks.onText(fullText.trim());
+      this.callbacks.onIoLine("misty", fullText.trim());
+    }
+
+    const visionSteps = await result.steps;
+    for (const step of visionSteps) {
+      this.history.push(...step.response.messages);
     }
   }
 

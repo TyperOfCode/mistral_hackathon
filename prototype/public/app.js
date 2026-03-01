@@ -371,18 +371,18 @@
 
     if (text.length === 0) return;
 
-    // Only commit as a permanent line if it will actually be processed
-    const willProcess = isAwake || /\bmisty\b/i.test(text);
+    // Only process utterances that contain the wake word
+    const willProcess = /\bmisty\b/i.test(text);
 
-    if (willProcess) {
-      appendIoLine("user", text);
-    } else {
+    if (!willProcess) {
       renderIoLines(); // clear pending transcript from display
+      return;
     }
 
+    appendIoLine("user", text);
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "send_text", text: text }));
-      if (willProcess) setProcessing(true);
+      setProcessing(true);
     }
   }
 
@@ -570,6 +570,21 @@
   }
 
   function handleRequestSnapshot(msg) {
+    // Prefer glasses feed when active, fall back to local webcam
+    if (isGlassesActive && glassesFrameEl && glassesFrameEl.src) {
+      // Glasses frames are <img> elements — draw to canvas to get base64
+      const canvas = document.createElement("canvas");
+      canvas.width = glassesFrameEl.naturalWidth || glassesFrameEl.width;
+      canvas.height = glassesFrameEl.naturalHeight || glassesFrameEl.height;
+      canvas.getContext("2d").drawImage(glassesFrameEl, 0, 0);
+      const base64 = canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "snapshot_data", id: msg.id, data: base64 }));
+      }
+      return;
+    }
+
+    // Fall back to local webcam
     if (!videoEl || !videoStream) {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "snapshot_data", id: msg.id, data: "" }));

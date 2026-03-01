@@ -8,7 +8,6 @@ import { log } from "./logger.js";
 import { TtsClient } from "./tts-client.js";
 
 const WAKE_WORD = "misty";
-const WAKE_TIMEOUT_MS = 2000;
 const SNAPSHOT_TIMEOUT_MS = 10000;
 
 const MAX_BUFFER = 1024 * 1024; // 1 MB — drop frames for slow viewers
@@ -68,13 +67,13 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
   };
 
   // --- Wake word state ---
-  let isAwake = false;
-  let wakeTimer: ReturnType<typeof setTimeout> | null = null;
-  let orchestratorBusy = false;
+  // Every utterance MUST contain the wake word "misty" to be processed.
+  // No "stay awake" mode — this prevents ambient speech from being forwarded.
+  let lastWakeState = false;
 
-  function setAwake(awake: boolean): void {
-    if (isAwake === awake) return;
-    isAwake = awake;
+  function sendWakeState(awake: boolean): void {
+    if (lastWakeState === awake) return;
+    lastWakeState = awake;
     console.log(`[ws-handler] wake state: ${awake ? "AWAKE" : "ASLEEP"}`);
     send({ type: "wake_state", awake });
     if (awake) {
@@ -83,41 +82,27 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
     }
   }
 
-  function renewWakeTimer(): void {
-    if (wakeTimer) clearTimeout(wakeTimer);
-    // Don't start the sleep countdown while the orchestrator is busy
-    if (orchestratorBusy) return;
-    wakeTimer = setTimeout(() => {
-      setAwake(false);
-    }, WAKE_TIMEOUT_MS);
-  }
-
   /**
    * Checks text for wake word. Returns the command text to forward,
-   * or null if the message should be dropped (not awake, no wake word).
+   * or null if the message should be dropped (no wake word found).
+   *
+   * Every single utterance must contain "misty" — there is no persistent
+   * awake state. This prevents ambient speech from being processed.
    */
   function processWakeWord(text: string): string | null {
     const lower = text.toLowerCase();
-
-    // Check if text contains the wake word anywhere (case-insensitive)
     const idx = lower.indexOf(WAKE_WORD);
 
-    if (idx !== -1) {
-      // Wake word found — activate and only send what comes after "misty"
-      setAwake(true);
-      renewWakeTimer();
-      const after = text.slice(idx + WAKE_WORD.length).replace(/^[,.!?:;\s]+/, "").trim();
-      return after.length > 0 ? after : null;
+    if (idx === -1) {
+      // No wake word — drop this utterance entirely
+      sendWakeState(false);
+      return null;
     }
 
-    if (isAwake) {
-      // Already awake — renew timer and pass through
-      renewWakeTimer();
-      return text;
-    }
-
-    // Not awake and no wake word — drop
-    return null;
+    // Wake word found — extract the command after "misty"
+    sendWakeState(true);
+    const after = text.slice(idx + WAKE_WORD.length).replace(/^[,.!?:;\s]+/, "").trim();
+    return after.length > 0 ? after : null;
   }
 
   // --- Snapshot request/response plumbing ---
@@ -158,15 +143,8 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
     onStatusUpdate: (entity, state, label) => {
       send({ type: "status_update", entity, state, label } as any);
     },
-    onBusyStateChange: (busy) => {
-      orchestratorBusy = busy;
-      if (busy) {
-        // Orchestrator is processing — clear any pending sleep timer
-        if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
-      } else if (isAwake) {
-        // Orchestrator finished — start the sleep countdown
-        renewWakeTimer();
-      }
+    onBusyStateChange: (_busy) => {
+      // No-op: wake state is now per-utterance, not timer-based
     },
     onError: (err) => {
       send({ type: "error", text: err.message });
@@ -178,15 +156,11 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
 
   voxtral.on("transcription", (data: { kind: "partial" | "final"; text: string }) => {
     send({ type: "transcription", kind: data.kind, text: data.text });
-
-    if (data.kind === "final" && data.text.trim().length > 0) {
-      log("inflow", "STT final", { raw: data.text.trim() });
-      const command = processWakeWord(data.text.trim());
-      if (command) {
-        log("inflow", "wake word passed", { command });
-        orchestrator.enqueue("user", command);
-      }
-    }
+    // Transcriptions are forwarded to the client for accumulation.
+    // The client sends the full utterance back as send_text after a silence gap,
+    // where processWakeWord checks for the wake word before enqueueing.
+    // We do NOT enqueue here — doing so would double-process messages and
+    // can miss the wake word when Voxtral splits it across chunk boundaries.
   });
 
   voxtral.on("error", (err: Error) => {
