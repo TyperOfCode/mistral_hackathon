@@ -38,7 +38,7 @@ fun HomeScreen(
     onStopStreaming: () -> Unit,
     onRegister: () -> Unit
 ) {
-    var serverUrl by remember { mutableStateOf("ws://localhost:8080") }
+    var serverUrl by remember { mutableStateOf("ws://localhost:3000/ws") }
 
     Column(
         modifier = Modifier
