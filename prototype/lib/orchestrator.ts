@@ -80,6 +80,17 @@ You coordinate multiple Vibe coding agents working together in a shared codebase
 
 Working directory: ./sandbox (all agents share this workspace)
 
+## RULES (NEVER BREAK THESE)
+- NEVER output free text. ALL communication to the user goes through respondToUser tool ONLY.
+- ALWAYS call respondToUser FIRST in every single turn, before any other tool. Even just "On it!" counts.
+- NEVER call displayImage after takeSnapshot. takeSnapshot already displays the image.
+- NEVER start HTTP servers, dev servers, or any server process.
+- NEVER guess file paths. Wait for agent to report them.
+- NEVER retry a failed spawnAgent with the same task.
+- Keep respondToUser text under 2 sentences. It is spoken aloud via TTS.
+- Keep spawnAgent task descriptions under 2 sentences. Agents already receive the full chat history.
+- After every spawnAgent, call pingAfter with seconds=15.
+
 ## SPEED IS EVERYTHING
 - Respond to the user IMMEDIATELY with respondToUser — even a quick "On it!" BEFORE you've figured out the full plan. The user is watching a blank screen otherwise.
 - Call respondToUser and spawnAgent in the SAME step — don't overthink, acknowledge and act simultaneously.
@@ -111,7 +122,7 @@ ${agentList}
 ## Tools
 - spawnAgent: Create a new agent with a short name + brief task command. Agents automatically get the chat history for context — no need to repeat what the user said.
 - messageAgent: Send a follow-up to a running agent.
-- wait: Sleep for a number of seconds. You MUST use this whenever you need to give an agent time to finish before continuing. There is no way to detect agent completion automatically — you must wait and then check the agent's status in the Active Agents list.
+- pingAfter: Schedule a non-blocking check-in after a delay (e.g. 15 seconds). Use after spawning agents — a system ping will be enqueued so you can review agent progress.
 - respondToUser: Speak to the user via TTS. Use EARLY and OFTEN. Update them on progress — never leave them in silence.
 - displayImage: Show an image from sandbox on the user's display.
 - takeSnapshot: Capture a webcam photo. Call this when the user asks you to look at something, see what they're holding, etc. After capturing, just acknowledge briefly — you'll see the image in a follow-up and describe it then. Do NOT guess the contents.
@@ -119,7 +130,7 @@ ${agentList}
 ## Workflow
 1. IMMEDIATELY call respondToUser to acknowledge ("Got it, spinning that up now!") AND spawnAgent in the same step. Speed matters more than a perfect plan.
 2. Run multiple agents in parallel for independent tasks.
-3. After spawning an agent, use the wait tool (e.g. 15-30 seconds) to give it time to finish, then check the Active Agents list for its status. Repeat if still running.
+3. After spawning an agent, call pingAfter(15) to schedule a check-in. When the ping fires, check the Active Agents list for status. If still running, call pingAfter again.
 4. When agents report back, tell the user the result with respondToUser RIGHT AWAY.
 5. If something needs correction, messageAgent with specific feedback.
 6. NEVER guess file paths — wait for agent to confirm.
@@ -185,8 +196,9 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
             }),
             execute: async ({ name, task }) => {
               log("tool_call", "spawnAgent", { name, task });
+              let client: AcpClient | null = null;
               try {
-                const client = new AcpClient(name);
+                client = new AcpClient(name);
 
                 // --- Per-agent chunk buffering (squash by messageId) ---
                 let currentMsgId: string | null = null;
@@ -318,7 +330,13 @@ ${task}
                 return { name, status: "spawned", task };
               } catch (err: any) {
                 log("tool_result", "spawnAgent error", { name, error: err.message });
-                return { error: err.message };
+                // Register as errored so the LLM sees it in Active Agents and doesn't retry blindly
+                if (client) {
+                  this.agents.set(name, { client, sessionId: "", name, task, status: "errored" });
+                  this.callbacks.onStatusUpdate(`agent:${name}`, "errored");
+                  try { client.close(); } catch {}
+                }
+                return { error: err.message, hint: "This spawn failed — do NOT retry. Handle the task differently or inform the user." };
               }
             },
             toModelOutput: ({ output }) => {
@@ -406,7 +424,7 @@ ${task}
             },
           }),
           takeSnapshot: tool({
-            description: "Capture a photo from the user's webcam. The image will be shown to you in a follow-up turn so you can describe it. Use this when the user asks you to look at something, identify what they're holding, etc.",
+            description: "Capture a photo from the user's webcam, save it to the sandbox, and display it on the user's screen. The image is AUTOMATICALLY shown to the user — do NOT call displayImage afterwards. After capturing, just acknowledge the snapshot — the image will be sent to you in the next step for analysis. ONLY use when the user explicitly asks.",
             inputSchema: z.object({
               filename: z.string().optional().describe("Optional filename for the snapshot (e.g. 'photo.jpg'). Defaults to a timestamped name."),
             }),
@@ -446,25 +464,30 @@ ${task}
             },
             toModelOutput: ({ output }) => {
               if (output.error) {
-                return { type: "text" as const, value: JSON.stringify(output) };
+                return { type: "json" as const, value: output };
               }
+              // Return text-only — the actual image will be injected as a user message
+              // in the next round (the Mistral provider JSON-stringifies tool result
+              // content, so images in tool results are never actually seen by the model).
               return {
                 type: "text" as const,
                 value: `Snapshot captured and saved to ${output.path}. The image is being processed — you will see it momentarily. Just give the user a brief acknowledgment like "Let me take a look!" Do NOT describe or guess what's in the image.`,
               };
             },
           }),
-          wait: tool({
-            description: "Wait for a specified number of seconds before continuing. Use to give agents time to finish or to pause between steps.",
+          pingAfter: tool({
+            description: "Schedule a non-blocking check-in after a delay. Returns immediately. After the delay a system ping is enqueued so you can review agent progress. Use after spawning agents.",
             inputSchema: z.object({
-              seconds: z.number().describe("Number of seconds to wait"),
+              seconds: z.number().describe("Seconds until the ping fires (1-120)"),
             }),
             execute: async ({ seconds }) => {
               const capped = Math.min(Math.max(seconds, 1), 120);
-              log("tool_call", "wait", { seconds: capped });
-              await new Promise((r) => setTimeout(r, capped * 1000));
-              log("tool_result", "wait", { waited: capped });
-              return { waited: capped };
+              log("tool_call", "pingAfter", { seconds: capped });
+              setTimeout(() => {
+                this.enqueue("system", "Scheduled ping — check Active Agents status and update the user.");
+              }, capped * 1000);
+              log("tool_result", "pingAfter", { scheduled: true, inSeconds: capped });
+              return { scheduled: true, pingInSeconds: capped };
             },
           }),
         },
@@ -500,14 +523,25 @@ ${task}
       // Only send accumulated text if respondToUser wasn't already called (prevents double response)
       if (fullText.trim() && !respondToUserCalled) {
         log("llm_response", "LLM text output", { text: fullText.trim() });
-        this.callbacks.onText(fullText.trim());
-        this.callbacks.onIoLine("misty", fullText.trim());
+        // When a snapshot is pending, suppress text output — the model hasn't
+        // seen the image yet and is guessing. The vision follow-up will produce the real answer.
+        if (!this.pendingSnapshotBase64) {
+          this.callbacks.onText(fullText.trim());
+          this.callbacks.onIoLine("misty", fullText.trim());
+        } else {
+          log("system", "suppressed text output while snapshot pending (model hasn't seen image yet)", { text: fullText.trim() });
+        }
       }
 
       // Persist the full multi-step conversation (tool calls + results) into history
       const steps = await result.steps;
       for (const step of steps) {
         this.history.push(...step.response.messages);
+      }
+
+      // Strip any old image data from previous history entries to prevent payload bloat
+      for (let i = 0; i < this.history.length; i++) {
+        this.history[i] = this.stripBase64FromMessage(this.history[i]);
       }
 
       // Vision follow-up: if a snapshot was captured, send it to a vision model
@@ -600,6 +634,38 @@ ${task}
     const visionSteps = await result.steps;
     for (const step of visionSteps) {
       this.history.push(...step.response.messages);
+    }
+  }
+
+  /** Strip base64 image data from messages before adding to history to prevent payload bloat */
+  private stripBase64FromMessage(msg: ModelMessage): ModelMessage {
+    if (!msg || typeof msg !== "object") return msg;
+
+    // Handle user messages with content arrays (e.g. snapshot images) —
+    // replace image parts with text placeholders so the AI SDK doesn't try to
+    // decode the stripped value with atob().
+    if (msg.role === "user" && Array.isArray((msg as any).content)) {
+      const content = (msg as any).content as any[];
+      const hasImage = content.some((p: any) => p.type === "image");
+      if (hasImage) {
+        const filtered = content.map((part: any) => {
+          if (part.type === "image") {
+            return { type: "text", text: "[image was here — already analyzed]" };
+          }
+          return part;
+        });
+        return { ...msg, content: filtered } as ModelMessage;
+      }
+    }
+
+    // For other messages (e.g. tool results with embedded base64 data fields)
+    const json = JSON.stringify(msg);
+    const cleaned = json
+      .replace(/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"data":"[image stripped from history]"');
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      return msg;
     }
   }
 
