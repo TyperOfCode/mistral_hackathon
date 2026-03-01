@@ -7,7 +7,7 @@ import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
 import { log } from "./logger.js";
 
 const WAKE_WORD = "misty";
-const WAKE_TIMEOUT_MS = 7000;
+const WAKE_TIMEOUT_MS = 3000;
 const SNAPSHOT_TIMEOUT_MS = 10000;
 
 export function handleConnection(ws: WebSocket, apiKey: string): void {

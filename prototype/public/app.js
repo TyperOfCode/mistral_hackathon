@@ -21,7 +21,7 @@
   let partialBuffer = "";
 
   // Silence detection state (client-side)
-  const SILENCE_DELAY_MS = 1000;
+  const SILENCE_DELAY_MS = 1500;
   let silenceTimer = null;
 
   // Track unsent user transcript segments
