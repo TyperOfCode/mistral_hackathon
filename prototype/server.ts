@@ -42,7 +42,7 @@ const MIME: Record<string, string> = {
 };
 
 // Sandbox directory (for serving agent-created files like images)
-const SANDBOX_DIR = path.join(__dirname, "sandbox");
+const SANDBOX_DIR = path.join(__dirname, "..", "sandbox");
 
 // Static file server
 const server = http.createServer((req, res) => {

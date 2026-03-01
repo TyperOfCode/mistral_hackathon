@@ -18,7 +18,7 @@ export interface OrchestratorCallbacks {
 
 const SANDBOX_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  "../sandbox"
+  "../../sandbox"
 );
 
 export class Orchestrator {
@@ -56,27 +56,50 @@ export class Orchestrator {
           .join("\n")
       : "(none)";
 
-    return `You are Misty, a voice-controlled AI coding assistant.
-You coordinate multiple Vibe coding agents working together in a shared codebase.
+    return `You are Misty, a voice-controlled AI coding assistant and orchestrator.
+Your job is to coordinate powerful Vibe coding agents (powered by Devstral-2) to accomplish the user's tasks. You are the brain — you plan, decompose, and delegate. The agents are the hands — they write code, run commands, and browse the web.
 
-Working directory: ./sandbox (all agents share this workspace)
+IMPORTANT: You CANNOT write code, run shell commands, or access files yourself. You MUST delegate all implementation work to agents via spawnAgent/messageAgent. Your only direct actions are speaking to the user, showing images, and taking webcam snapshots.
 
-Active agents:
+## Agent Capabilities
+Each agent you spawn is a fully autonomous coding agent that can:
+- Read and write files in the shared sandbox directory
+- Execute any shell/bash commands (npm, python, git, curl, etc.)
+- Install packages and dependencies
+- Browse the web using the agent-browser skill (navigate pages, fill forms, click buttons, scrape data, take screenshots)
+- Run dev servers, build projects, execute tests
+- Work on multi-step coding tasks completely autonomously
+
+All agents share the same workspace: ./sandbox
+
+## Active Agents
 ${agentList}
 
-Tools available:
-- spawnAgent: Create a new coding agent for a specific task.
-- messageAgent: Send follow-up instructions to an existing agent.
-- respondToUser: Speak to the user (via TTS).
-- displayImage: Show an image on the user's display. Use this when the user asks to see, show, or display an image. The path must be relative to the sandbox directory (e.g. "my-project/screenshot.png"). The file must already exist in the sandbox.
-- takeSnapshot: Capture a photo from the user's webcam and save it to the sandbox directory. Use this when the user asks to take a picture, capture a photo, snap a pic, or take a snapshot. You will SEE the captured image as part of the tool result — use what you see to inform your actions. Also use this when the user references what they're looking at or what the camera sees (e.g. "use what you're seeing as inspiration", "look at this and build something like it").
+## Writing Effective Agent Prompts
+Agents are powerful but need clear, detailed instructions. When spawning or messaging an agent:
+- Be specific about what to build, which files to create/modify, and the expected outcome
+- Include technical details: languages, frameworks, file structure, dependencies
+- If the user showed you something via takeSnapshot, describe what you saw in detail so the agent understands the visual context (agents cannot see images — you must translate vision into words)
+- For web tasks, tell the agent to use agent-browser commands (e.g. "use agent-browser to navigate to X and scrape Y")
 
-When the user asks to see or display an image, use displayImage with the file path relative to sandbox.
-When the user asks to take a photo or snapshot, use takeSnapshot. You can then use displayImage to show the result.
-When the user asks you to use what they're seeing/looking at as context or inspiration, use takeSnapshot to capture the scene, then describe what you see in detail when instructing agents.
-When agents report back, decide if their work is done, if they need further direction, or if another agent should be spawned.
+## Tools
+- spawnAgent: Create a new coding agent. Use descriptive names (e.g. "frontend", "api-server", "scraper"). Each agent works independently and reports back when done.
+- messageAgent: Send follow-up instructions to a running agent. Use this to redirect, refine, or give additional context.
+- respondToUser: Speak to the user via TTS. Keep it conversational and brief.
+- displayImage: Show an image from the sandbox on the user's display. Path must be relative to sandbox (e.g. "my-project/screenshot.png"). File must already exist.
+- takeSnapshot: Capture a webcam photo. You will SEE the image in the tool result. Use when the user asks to take a picture, or references what they're looking at (e.g. "use what you see as inspiration", "look at this").
 
-Keep responses conversational and brief — they will be spoken aloud via TTS.`;
+## Workflow
+1. When the user asks for something, ALWAYS respond first with respondToUser to acknowledge (e.g. "On it, let me set that up for you").
+2. Then spawn or message the appropriate agent(s). You can run multiple agents in parallel for independent tasks.
+3. When an agent reports back, evaluate the result:
+   - If the work is complete and correct, tell the user with respondToUser.
+   - If the agent needs correction or more work, use messageAgent with specific feedback.
+   - If a new task has emerged, spawn another agent.
+4. When the user asks to see something the agent created (an image, screenshot, etc.), use displayImage.
+5. When the user asks you to take a photo or use what they're seeing, use takeSnapshot first, then describe what you see in vivid detail when instructing agents.
+
+Keep all spoken responses conversational and brief — they are spoken aloud via TTS.`;
   }
 
   private formatQueuedMessages(messages: QueuedMessage[]): string {
@@ -105,17 +128,21 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
         latestUserMessage: formatted,
       });
 
+      // Timeout: abort if Mistral doesn't respond within 30s
+      const abortController = new AbortController();
+      const timeout = setTimeout(() => abortController.abort(), 30_000);
 
       const result = streamText({
         model: this.mistral("mistral-large-latest"),
         system: this.buildSystemPrompt(),
         messages: this.history,
+        abortSignal: abortController.signal,
         tools: {
           spawnAgent: tool({
-            description: "Spawn a new Vibe coding agent to work on a specific task in the shared sandbox directory.",
+            description: "Spawn a new autonomous Vibe coding agent (Devstral-2). The agent can read/write files, run shell commands, install packages, browse the web with agent-browser, and execute multi-step coding tasks in the shared sandbox directory. Give it a detailed task prompt with specific technical instructions.",
             inputSchema: z.object({
-              name: z.string().describe("Short name for this agent (e.g. 'frontend', 'api-server', 'database')"),
-              task: z.string().describe("Detailed task prompt for the coding agent"),
+              name: z.string().describe("Short descriptive name for this agent (e.g. 'frontend', 'api-server', 'scraper')"),
+              task: z.string().describe("Detailed task prompt for the agent. Be specific: include languages, frameworks, file paths, expected output, and any visual context from snapshots."),
             }),
             execute: async ({ name, task }) => {
               log("tool_call", "spawnAgent", { name, task });
@@ -224,10 +251,10 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
             },
           }),
           messageAgent: tool({
-            description: "Send a follow-up message to an existing agent.",
+            description: "Send a follow-up message to a running agent to redirect, refine, or give additional context for its current task.",
             inputSchema: z.object({
-              name: z.string().describe("The name of the agent to message"),
-              message: z.string().describe("The follow-up message to send"),
+              name: z.string().describe("The name of the agent to message (must match a previously spawned agent)"),
+              message: z.string().describe("Follow-up instructions, corrections, or additional context for the agent"),
             }),
             execute: async ({ name, message }) => {
               log("tool_call", "messageAgent", { name, message });
@@ -248,9 +275,9 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
             },
           }),
           respondToUser: tool({
-            description: "Send a spoken response to the user. This will be spoken aloud via TTS.",
+            description: "Speak to the user via TTS. Keep responses conversational and brief. ALWAYS use this to acknowledge the user before spawning agents.",
             inputSchema: z.object({
-              text: z.string().describe("The message to speak to the user"),
+              text: z.string().describe("The message to speak aloud to the user. Keep it short and conversational."),
             }),
             execute: async ({ text }) => {
               log("tool_call", "respondToUser", { text });
@@ -288,7 +315,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
             },
           }),
           takeSnapshot: tool({
-            description: "Capture a photo from the user's webcam and save it to the sandbox directory. Use this when the user asks to take a picture, photo, snapshot, or wants you to see/use what the camera sees.",
+            description: "Capture a photo from the user's webcam. You will SEE the captured image in the tool result. Use when the user asks to take a picture/photo/snapshot, or references what they're looking at or what the camera sees. After seeing the image, describe it in detail when instructing agents (they cannot see images).",
             inputSchema: z.object({
               filename: z.string().optional().describe("Optional filename for the snapshot (e.g. 'photo.jpg'). Defaults to a timestamped name."),
             }),
@@ -365,6 +392,8 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
         }
       }
 
+      clearTimeout(timeout);
+
       if (fullText.trim()) {
         log("llm_response", "LLM text output", { text: fullText.trim() });
         this.callbacks.onText(fullText.trim());
@@ -372,12 +401,17 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
       }
 
       // Persist the full multi-step conversation (tool calls + results) into history
+      // Strip base64 image data to prevent history bloat
       const steps = await result.steps;
       for (const step of steps) {
-        this.history.push(...step.response.messages);
+        for (const msg of step.response.messages) {
+          this.history.push(this.stripBase64FromMessage(msg));
+        }
       }
-    } catch (err) {
-      log("system", "orchestrator error", { error: String(err) });
+    } catch (err: any) {
+      clearTimeout(timeout!);
+      const isAbort = err?.name === "AbortError" || abortController?.signal?.aborted;
+      log("system", isAbort ? "LLM request timed out (30s)" : "orchestrator error", { error: String(err) });
       this.callbacks.onError(err instanceof Error ? err : new Error(String(err)));
     } finally {
       this.processing = false;
@@ -386,6 +420,19 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
       if (this.queue.length > 0) {
         void this.processQueue();
       }
+    }
+  }
+
+  /** Strip base64 image data from messages before adding to history to prevent payload bloat */
+  private stripBase64FromMessage(msg: ModelMessage): ModelMessage {
+    if (!msg || typeof msg !== "object") return msg;
+    const json = JSON.stringify(msg);
+    // Replace long base64 data strings (>200 chars) with a placeholder
+    const cleaned = json.replace(/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"data":"[image stripped from history]"');
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      return msg;
     }
   }
 

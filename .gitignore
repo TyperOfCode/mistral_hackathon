@@ -1,6 +1,6 @@
 .env*
-prototype/sandbox/*
-!prototype/sandbox/.gitkeep
-!prototype/sandbox/store
-!prototype/sandbox/inspo
+sandbox/*
+!sandbox/.gitkeep
+!sandbox/store
+!sandbox/inspo
 vibe-home/.env
