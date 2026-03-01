@@ -1,6 +1,7 @@
 .env.local
 .env
 sandbox/*
+sandbox/snapshots
 !sandbox/.gitkeep
 !sandbox/store
 !sandbox/inspo
