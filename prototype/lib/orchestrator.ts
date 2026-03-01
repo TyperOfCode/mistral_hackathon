@@ -32,6 +32,7 @@ export class Orchestrator {
   private processing = false;
   private closed = false;
   private resetAbortTimeout: (() => void) | null = null; // shared with waitForAgent
+  private pendingSnapshotImage: string | null = null; // base64 image awaiting injection as user message
   private callbacks: OrchestratorCallbacks;
 
   constructor(apiKey: string, queue: MessageQueue, callbacks: OrchestratorCallbacks) {
@@ -70,7 +71,7 @@ IMPORTANT: You CANNOT write code, run shell commands, or access files yourself. 
 - Respond to the user IMMEDIATELY with respondToUser — even a quick "On it!" BEFORE you've figured out the full plan. The user is watching a blank screen otherwise.
 - Call respondToUser and spawnAgent in the SAME step — don't overthink, acknowledge and act simultaneously.
 - Keep your task prompts SHORT (1-2 sentences max). Agents automatically receive the full conversation history, so they already know what the user asked for. Just tell them what to do, e.g. "Build the React todo app the user described" or "Add dark mode to the existing project".
-- Note: takeSnapshot only displays the photo to the user. You CANNOT see images — never describe or comment on what a snapshot looks like.
+- You CAN see images returned by takeSnapshot. When the user asks you to look at something, use takeSnapshot then describe what you see.
 
 ## Agent Capabilities
 Each agent is a fully autonomous coding agent that can:
@@ -90,7 +91,7 @@ ${agentList}
 - waitForAgent: Block until an agent finishes. Use for sequential dependencies.
 - respondToUser: Speak to the user via TTS. Use EARLY and OFTEN. Update them on progress — never leave them in silence.
 - displayImage: Show an image from sandbox on the user's display.
-- takeSnapshot: Capture a webcam photo and display it to the user. ONLY when the user explicitly asks for it — NEVER proactively. You CANNOT see the image yourself.
+- takeSnapshot: Capture a webcam photo, save it, AND display it to the user (all in one step — do NOT call displayImage after). After capturing, just acknowledge — the image will be delivered to you in the next step for analysis. ONLY use when the user explicitly asks.
 
 ## Workflow
 1. IMMEDIATELY call respondToUser to acknowledge ("Got it, spinning that up now!") AND spawnAgent in the same step. Speed matters more than a perfect plan.
@@ -99,7 +100,7 @@ ${agentList}
 4. When agents report back, tell the user the result with respondToUser RIGHT AWAY.
 5. If something needs correction, messageAgent with specific feedback.
 6. NEVER guess file paths — wait for agent to confirm.
-7. For snapshots: takeSnapshot captures and displays to the user. You cannot see the image yourself — do NOT pretend you can.
+7. For snapshots: takeSnapshot captures AND displays to the user in one step. NEVER call displayImage after takeSnapshot — the image is already shown. After capturing, just acknowledge ("Got it, let me look..."). The image will arrive in the next message — THEN describe what you see using respondToUser.
 
 ## Communication Style
 - Keep spoken responses SHORT — they are spoken aloud via TTS.
@@ -377,7 +378,7 @@ ${task}
             },
           }),
           takeSnapshot: tool({
-            description: "Capture a photo from the user's webcam, save it to the sandbox, and display it on the user's screen. ONLY use when the user explicitly asks to take a photo/picture/snapshot. You CANNOT see the image — it is only shown to the user.",
+            description: "Capture a photo from the user's webcam, save it to the sandbox, and display it on the user's screen. The image is AUTOMATICALLY shown to the user — do NOT call displayImage afterwards. After capturing, just acknowledge the snapshot — the image will be sent to you in the next step for analysis. ONLY use when the user explicitly asks.",
             inputSchema: z.object({
               filename: z.string().optional().describe("Optional filename for the snapshot (e.g. 'photo.jpg'). Defaults to a timestamped name."),
             }),
@@ -409,11 +410,26 @@ ${task}
 
                 this.callbacks.onIoLine("system", `Snapshot saved: snapshots/${safeName}`);
                 log("tool_result", "takeSnapshot", { saved: true, path: `snapshots/${safeName}`, size: buffer.length });
-                return { saved: true, path: `snapshots/${safeName}`, size: buffer.length };
+                // Store base64 for injection as a user message after this streaming round
+                // (tool results get JSON-stringified by the Mistral provider, so images must go through user messages)
+                this.pendingSnapshotImage = base64Data;
+                return { saved: true, path: `snapshots/${safeName}`, size: buffer.length, alreadyDisplayed: true };
               } catch (err: any) {
                 log("tool_result", "takeSnapshot error", { error: err.message });
                 return { error: err.message };
               }
+            },
+            toModelOutput: ({ output }) => {
+              if (output.error) {
+                return { type: "json" as const, value: output };
+              }
+              // Return text-only — the actual image will be injected as a user message
+              // in the next round (the Mistral provider JSON-stringifies tool result
+              // content, so images in tool results are never actually seen by the model).
+              return {
+                type: "text" as const,
+                value: `Snapshot saved to ${output.path} (${output.size} bytes) and displayed to the user. Do NOT call displayImage. The image is being prepared for your analysis — just acknowledge the capture via respondToUser, do NOT describe the image yet.`,
+              };
             },
           }),
           waitForAgent: tool({
@@ -507,6 +523,29 @@ ${task}
           this.history.push(this.stripBase64FromMessage(msg));
         }
       }
+
+      // Strip any old image data from previous history entries (e.g. snapshot user messages
+      // that were already seen by the model in a prior round)
+      for (let i = 0; i < this.history.length; i++) {
+        this.history[i] = this.stripBase64FromMessage(this.history[i]);
+      }
+
+      // If a snapshot was captured this round, inject the image as a user message
+      // so the model can actually see it (images only work in user messages with the
+      // Mistral provider, not in tool results which get JSON-stringified).
+      if (this.pendingSnapshotImage) {
+        const imageBase64 = this.pendingSnapshotImage;
+        this.pendingSnapshotImage = null;
+        log("system", "injecting snapshot image as user message for next round");
+        this.history.push({
+          role: "user",
+          content: [
+            { type: "text", text: "[system] The webcam snapshot has been captured. Here is the image — analyze it and describe what you see to the user via respondToUser." },
+            { type: "image", image: imageBase64, mediaType: "image/jpeg" },
+          ],
+        } as any);
+        this.enqueue("system", "[snapshot image attached — describe what you see]");
+      }
     } catch (err: any) {
       clearTimeout(timeout!);
       this.callbacks.onStatusUpdate("orchestrator", "idle");
@@ -530,7 +569,10 @@ ${task}
     if (!msg || typeof msg !== "object") return msg;
     const json = JSON.stringify(msg);
     // Replace long base64 data strings (>200 chars) with a placeholder
-    const cleaned = json.replace(/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"data":"[image stripped from history]"');
+    // Handles both "data":"<base64>" (tool results) and "image":"<base64>" (user messages)
+    const cleaned = json
+      .replace(/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"data":"[image stripped from history]"')
+      .replace(/"image"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"image":"[image stripped from history]"');
     try {
       return JSON.parse(cleaned);
     } catch {
