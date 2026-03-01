@@ -72,6 +72,11 @@ export type TtsStopMsg = {
   type: "tts_stop";
 };
 
+export type OpenUrlMsg = {
+  type: "open_url";
+  url: string;   // URL to open in the browser (e.g. "/sandbox/project/index.html")
+};
+
 export type ServerMsg =
   | TranscriptionMsg
   | IoLineMsg
@@ -81,4 +86,5 @@ export type ServerMsg =
   | RequestSnapshotMsg
   | StatusUpdateMsg
   | TtsAudioMsg
-  | TtsStopMsg;
+  | TtsStopMsg
+  | OpenUrlMsg;

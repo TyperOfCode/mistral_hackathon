@@ -88,19 +88,36 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
    *
    * Every single utterance must contain "misty" — there is no persistent
    * awake state. This prevents ambient speech from being processed.
+   *
+   * The wake word must appear within the first WAKE_WINDOW words of the
+   * utterance (command-style address like "Misty, build X" or "Hey Misty,
+   * do Y"). Casual mid-sentence mentions ("So Misty is cool") are ignored.
    */
-  function processWakeWord(text: string): string | null {
-    const lower = text.toLowerCase();
-    const idx = lower.indexOf(WAKE_WORD);
+  const WAKE_WINDOW = 2; // "misty" must be in the first 2 words
 
-    if (idx === -1) {
-      // No wake word — drop this utterance entirely
+  function processWakeWord(text: string): string | null {
+    const lower = text.toLowerCase().trim();
+    const words = lower.split(/\s+/);
+
+    // Check if "misty" appears within the first WAKE_WINDOW words
+    let found = false;
+    for (let i = 0; i < Math.min(words.length, WAKE_WINDOW); i++) {
+      const cleaned = words[i].replace(/[,.!?;:'"]/g, "");
+      if (cleaned === WAKE_WORD) {
+        found = true;
+        break;
+      }
+    }
+
+    if (!found) {
+      // No wake word at start — drop this utterance entirely
       sendWakeState(false);
       return null;
     }
 
-    // Wake word found — extract the command after "misty"
+    // Wake word found near start — extract the command after "misty"
     sendWakeState(true);
+    const idx = lower.indexOf(WAKE_WORD);
     const after = text.slice(idx + WAKE_WORD.length).replace(/^[,.!?:;\s]+/, "").trim();
     return after.length > 0 ? after : null;
   }
@@ -138,6 +155,9 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
     },
     onDisplayImage: (url, alt) => {
       send({ type: "display_image", url, alt });
+    },
+    onOpenUrl: (url) => {
+      send({ type: "open_url", url });
     },
     onRequestSnapshot: () => requestSnapshot(),
     onStatusUpdate: (entity, state, label) => {

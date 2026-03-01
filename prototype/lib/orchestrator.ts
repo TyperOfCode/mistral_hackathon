@@ -1,4 +1,4 @@
-import { streamText, type ModelMessage, tool, stepCountIs } from "ai";
+import { streamText, generateText, type ModelMessage, tool, stepCountIs } from "ai";
 import { createMistral } from "@ai-sdk/mistral";
 import { z } from "zod";
 import fs from "fs";
@@ -12,6 +12,7 @@ export interface OrchestratorCallbacks {
   onText: (text: string) => void;
   onIoLine: (source: string, text: string) => void;
   onDisplayImage: (url: string, alt: string) => void;
+  onOpenUrl: (url: string) => void;
   onRequestSnapshot: () => Promise<string>; // returns base64 JPEG data
   onStatusUpdate: (entity: string, state: string, label?: string) => void;
   onBusyStateChange: (busy: boolean) => void;
@@ -47,6 +48,7 @@ export class Orchestrator {
   private processing = false;
   private callbacks: OrchestratorCallbacks;
   private pendingSnapshotBase64: string | null = null;
+  private recentlySpawnedAgents: string[] = [];
 
   constructor(apiKey: string, queue: MessageQueue, callbacks: OrchestratorCallbacks) {
     this.mistral = createMistral({ apiKey });
@@ -96,6 +98,7 @@ Working directory: ./sandbox (all agents share this workspace)
 - Call respondToUser and spawnAgent in the SAME step — don't overthink, acknowledge and act simultaneously.
 - Keep your task prompts SHORT (1-2 sentences max). Agents automatically receive the full conversation history, so they already know what the user asked for. Just tell them what to do, e.g. "Build the React todo app the user described" or "Add dark mode to the existing project".
 - When using takeSnapshot: just call it and give a brief acknowledgment like "Let me take a look." Do NOT describe or guess what's in the image — the system will show you the image in a follow-up step and you'll describe it then.
+- CRITICAL: After takeSnapshot, if you spawn an agent to build something based on the image, do NOT include a description of the image in the agent task. Just say what to build (e.g. "Build a landing page based on the user's camera view"). The system will AUTOMATICALLY forward the real vision analysis to the agent after it's processed. If you guess, you WILL be wrong.
 
 ## Agent Capabilities
 Each agent is a fully autonomous coding agent that can:
@@ -110,7 +113,7 @@ All agents share the same workspace: ./sandbox
 ALL projects MUST follow these rules — include them when spawning agents:
 - Every project must be a **single, self-contained HTML file** (inline CSS + JS). No separate files, no build steps, no frameworks that require bundling.
 - **NEVER start HTTP/dev servers** (no "npm run dev", no "python -m http.server", no "live-server", etc.). Servers are pointless in this environment.
-- If the user needs to open the result in a browser, use a **file:// URL** (e.g. file:///path/to/sandbox/project/index.html).
+- Sandbox files are served at **/sandbox/** on the local server. When an agent creates a file at \`sandbox/my-page/index.html\`, it's accessible at \`/sandbox/my-page/index.html\`. Use the **openUrl** tool to open it for the user.
 - External resources (CDN libraries, Google Fonts, etc.) are fine as long as the HTML file itself is self-contained.
 
 ## Game Requests
@@ -125,13 +128,14 @@ ${agentList}
 - pingAfter: Schedule a non-blocking check-in after a delay (e.g. 15 seconds). Use after spawning agents — a system ping will be enqueued so you can review agent progress.
 - respondToUser: Speak to the user via TTS. Use EARLY and OFTEN. Update them on progress — never leave them in silence.
 - displayImage: Show an image from sandbox on the user's display.
+- openUrl: Open a URL in the user's browser. Use this to show completed HTML pages from sandbox (e.g. openUrl("/sandbox/landing-page/index.html")). ALWAYS use this when an agent finishes building an HTML page — don't make the user open it manually.
 - takeSnapshot: Capture a webcam photo. Call this when the user asks you to look at something, see what they're holding, etc. After capturing, just acknowledge briefly — you'll see the image in a follow-up and describe it then. Do NOT guess the contents.
 
 ## Workflow
 1. IMMEDIATELY call respondToUser to acknowledge ("Got it, spinning that up now!") AND spawnAgent in the same step. Speed matters more than a perfect plan.
 2. Run multiple agents in parallel for independent tasks.
 3. After spawning an agent, call pingAfter(15) to schedule a check-in. When the ping fires, check the Active Agents list for status. If still running, call pingAfter again.
-4. When agents report back, tell the user the result with respondToUser RIGHT AWAY.
+4. When agents report back, tell the user the result with respondToUser RIGHT AWAY. If they built an HTML page, use openUrl to open it (e.g. openUrl("/sandbox/project-name/index.html")).
 5. If something needs correction, messageAgent with specific feedback.
 6. NEVER guess file paths — wait for agent to confirm.
 7. For snapshots: call takeSnapshot, give a quick acknowledgment ("Let me take a look!"), then STOP. The image will be shown to you in a follow-up turn. NEVER guess or hallucinate image contents.
@@ -165,6 +169,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
 
     this.processing = true;
     this.callbacks.onBusyStateChange(true);
+    this.recentlySpawnedAgents = [];
 
     try {
       const messages = this.queue.drain();
@@ -291,6 +296,7 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                 this.callbacks.onStatusUpdate(`agent:${name}`, "working", `${name} is working...`);
 
                 this.callbacks.onIoLine("system", `Spawned agent "${name}": ${task}`);
+                this.recentlySpawnedAgents.push(name);
                 log("tool_result", "spawnAgent", { name, status: "spawned", sessionId });
 
                 // Build the full prompt: chat context + agent preamble + task
@@ -302,6 +308,20 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                 const skillSection = isGameTask && GAME_CREATOR_SKILL
                   ? `\n\n## GAME CREATOR SKILL — FOLLOW EVERY RULE BELOW\n${GAME_CREATOR_SKILL}`
                   : "";
+
+                // Detect image file references in the task and describe them for the agent
+                let imageDescriptionSection = "";
+                const imageRefMatch = task.match(/(\S+\.(?:jpg|jpeg|png|gif|webp))/i);
+                if (imageRefMatch) {
+                  const imgRelPath = imageRefMatch[1];
+                  const imgFullPath = path.resolve(SANDBOX_DIR, imgRelPath);
+                  if (fs.existsSync(imgFullPath)) {
+                    const description = await this.describeImageForAgent(imgFullPath);
+                    if (description) {
+                      imageDescriptionSection = `\n\n## Reference Image Description\nThe reference image (\`${imgRelPath}\`) looks like this:\n${description}\n\nUse this description to guide your implementation. Match the layout, colors, typography, and overall design as closely as possible.`;
+                    }
+                  }
+                }
 
                 const agentPrompt = `## Conversation Context
 Here is the conversation between the user and the orchestrator (Misty) so far. This gives you full context on what the user wants:
@@ -322,7 +342,7 @@ ${task}
 - **NEVER start an HTTP server or dev server.** No \`npm run dev\`, no \`python -m http.server\`, no \`live-server\`, no \`npx serve\`, etc. Servers are not needed.
 - The user will open the HTML file directly in their browser via a **file:// URL**. Make sure the file works when opened this way.
 - External CDN links (libraries, fonts, etc.) are fine, but the project itself must be a single .html file.
-- After creating the file, **read it back** and verify there are no syntax errors or bugs before reporting done.${skillSection}`;
+- After creating the file, **read it back** and verify there are no syntax errors or bugs before reporting done.${skillSection}${imageDescriptionSection}`;
 
                 // Send the initial prompt (don't await — it streams)
                 void client.prompt(sessionId, agentPrompt);
@@ -412,7 +432,6 @@ ${task}
 
               const url = `/sandbox/${imgPath}`;
               this.callbacks.onDisplayImage(url, alt);
-              this.callbacks.onIoLine("misty", `[image: ${alt}]`);
               log("tool_result", "displayImage", { displayed: true, url });
               return { displayed: true, url };
             },
@@ -421,6 +440,19 @@ ${task}
                 return { type: "text" as const, value: `ERROR: displayImage failed — ${output.error}` };
               }
               return { type: "text" as const, value: `Image displayed to user: ${output.url}` };
+            },
+          }),
+          openUrl: tool({
+            description: "Open a URL in the user's browser. Use this to show the user completed HTML pages, websites, or any web content. For sandbox files, use a path like '/sandbox/project/index.html'.",
+            inputSchema: z.object({
+              url: z.string().describe("URL path to open (e.g. '/sandbox/landing-page/index.html')"),
+            }),
+            execute: async ({ url: urlPath }) => {
+              log("tool_call", "openUrl", { url: urlPath });
+              this.callbacks.onOpenUrl(urlPath);
+              this.callbacks.onIoLine("system", `Opening ${urlPath} in browser...`);
+              log("tool_result", "openUrl", { opened: true, url: urlPath });
+              return { opened: true, url: urlPath };
             },
           }),
           takeSnapshot: tool({
@@ -583,6 +615,7 @@ ${task}
     } as any);
 
     let respondCalled = false;
+    let visionDescriptionText = "";
     const result = streamText({
       model: this.mistral("pixtral-large-latest"),
       system: this.buildSystemPrompt(),
@@ -596,6 +629,7 @@ ${task}
           execute: async ({ text }) => {
             log("tool_call", "respondToUser (vision)", { text });
             respondCalled = true;
+            visionDescriptionText = text;
             this.callbacks.onText(text);
             this.callbacks.onIoLine("misty", text);
             log("outflow", "TTS response (vision)", { text });
@@ -635,6 +669,28 @@ ${task}
     for (const step of visionSteps) {
       this.history.push(...step.response.messages);
     }
+
+    // Forward the vision description to any agents spawned during this round
+    // so they have accurate visual context instead of the hallucinated description
+    if (this.recentlySpawnedAgents.length > 0) {
+      const descriptionForAgents = visionDescriptionText || fullText.trim();
+
+      if (descriptionForAgents) {
+        for (const agentName of this.recentlySpawnedAgents) {
+          const agent = this.agents.get(agentName);
+          if (agent && agent.status === "running") {
+            const visionMsg = `## IMPORTANT: Actual Image Description\nThe user asked you to build something based on what they're looking at. Here is what the camera ACTUALLY shows (from vision analysis):\n\n${descriptionForAgents}\n\nUse this real description — ignore any earlier guessed descriptions. Match the visual content, colors, objects, and mood of what was actually captured.`;
+            log("system", `forwarding vision description to agent:${agentName}`, { descLength: visionMsg.length });
+            this.callbacks.onIoLine("system", `Forwarding image description to ${agentName}...`);
+            try {
+              await agent.client.prompt(agent.sessionId, visionMsg);
+            } catch (err: any) {
+              log("system", `failed to forward vision to agent:${agentName}`, { error: err.message });
+            }
+          }
+        }
+      }
+    }
   }
 
   /** Strip base64 image data from messages before adding to history to prevent payload bloat */
@@ -666,6 +722,38 @@ ${task}
       return JSON.parse(cleaned);
     } catch {
       return msg;
+    }
+  }
+
+  /** Use the vision model to describe an image file for agent context */
+  private async describeImageForAgent(imagePath: string): Promise<string | null> {
+    try {
+      const buffer = fs.readFileSync(imagePath);
+      const base64Data = buffer.toString("base64");
+      const ext = path.extname(imagePath).toLowerCase();
+      const mimeType = ext === ".png" ? "image/png" : ext === ".gif" ? "image/gif" : "image/jpeg";
+
+      log("system", "describing reference image for agent", { path: imagePath });
+
+      const result = await generateText({
+        model: this.mistral("pixtral-large-latest"),
+        messages: [{
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "Describe this image in detail for a web developer who needs to recreate it as an HTML page. Include: layout structure, color scheme, typography, spacing, key visual elements, sections, and any text content visible. Be specific about positions, sizes, and styles.",
+            },
+            { type: "image", image: base64Data, mimeType } as any,
+          ],
+        }],
+      });
+
+      log("system", "reference image described", { length: result.text.length });
+      return result.text;
+    } catch (err: any) {
+      log("system", "failed to describe reference image", { path: imagePath, error: err.message });
+      return null;
     }
   }
 

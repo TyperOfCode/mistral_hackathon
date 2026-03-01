@@ -251,6 +251,7 @@
       case "status_update":    handleStatusUpdate(msg); break;
       case "tts_audio":        handleTtsAudio(msg); break;
       case "tts_stop":         handleTtsStop(); break;
+      case "open_url":         handleOpenUrl(msg); break;
       case "error":            showError(msg.text); break;
     }
   }
@@ -338,6 +339,14 @@
     appendIoLine("misty", msg.alt || "Image", { image: { url: msg.url, alt: msg.alt || "" } });
   }
 
+  // --- Open URL ---
+  function handleOpenUrl(msg) {
+    if (msg.url) {
+      window.open(msg.url, "_blank");
+      appendIoLine("system", "Opened " + msg.url);
+    }
+  }
+
   // --- Transcription ---
   function handleTranscription(msg) {
     if (msg.kind === "partial") {
@@ -371,8 +380,13 @@
 
     if (text.length === 0) return;
 
-    // Only process utterances that contain the wake word
-    const willProcess = /\bmisty\b/i.test(text);
+    // Wake word must be in the first 2 words (command-style address like
+    // "Misty, build X" or "Hey Misty, do Y"). Casual mid-sentence mentions
+    // like "So Misty is cool" are ignored.
+    var firstWords = text.trim().split(/\s+/).slice(0, 2);
+    var willProcess = firstWords.some(function(w) {
+      return w.toLowerCase().replace(/[,.!?;:'"]/g, "") === "misty";
+    });
 
     if (!willProcess) {
       renderIoLines(); // clear pending transcript from display
