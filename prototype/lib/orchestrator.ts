@@ -167,12 +167,13 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                 });
 
                 client.on("message", (text: string) => {
-                  // Flush buffer first — if buffer matches, skip duplicate
+                  // Flush buffer first — if buffer matches, skip duplicate display
                   const buffered = msgBuffer.trim();
                   flushBuffer();
-                  if (text.trim() === buffered) return;
-
-                  this.callbacks.onIoLine(`agent:${name}`, text);
+                  if (text.trim() !== buffered) {
+                    this.callbacks.onIoLine(`agent:${name}`, text);
+                  }
+                  // Always enqueue to orchestrator so it sees agent output
                   this.enqueue(`agent:${name}`, text);
                 });
 

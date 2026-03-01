@@ -283,10 +283,8 @@
       videoStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
       });
-      videoEl = document.createElement("video");
+      videoEl = document.getElementById("webcam");
       videoEl.srcObject = videoStream;
-      videoEl.setAttribute("playsinline", "");
-      videoEl.muted = true;
       await videoEl.play();
       console.log("Webcam initialized");
     } catch (err) {

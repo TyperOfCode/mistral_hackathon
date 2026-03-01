@@ -6,7 +6,7 @@ import { MessageQueue } from "./message-queue.js";
 import type { ServerMsg, ClientMsg } from "./ws-protocol.js";
 
 const WAKE_WORD = "misty";
-const WAKE_TIMEOUT_MS = 5000;
+const WAKE_TIMEOUT_MS = 10000;
 const SNAPSHOT_TIMEOUT_MS = 10000;
 
 export function handleConnection(ws: WebSocket, apiKey: string): void {
@@ -49,13 +49,11 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
     const idx = lower.indexOf(WAKE_WORD);
 
     if (idx !== -1) {
-      // Wake word found — activate and strip it (plus trailing punctuation/space)
+      // Wake word found — activate and only send what comes after "misty"
       setAwake(true);
       renewWakeTimer();
-      const after = text.slice(idx + WAKE_WORD.length).replace(/^[,.!?:;\s]+/, "");
-      const before = text.slice(0, idx).replace(/[,.!?:;\s]+$/, "");
-      const command = [before, after].filter(Boolean).join(" ").trim();
-      return command.length > 0 ? command : null;
+      const after = text.slice(idx + WAKE_WORD.length).replace(/^[,.!?:;\s]+/, "").trim();
+      return after.length > 0 ? after : null;
     }
 
     if (isAwake) {
