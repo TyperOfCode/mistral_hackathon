@@ -550,8 +550,15 @@ ${task}
 
       if (fullText.trim()) {
         log("llm_response", "LLM text output", { text: fullText.trim() });
-        this.callbacks.onText(fullText.trim());
-        this.callbacks.onIoLine("misty", fullText.trim());
+        // When a snapshot is pending, suppress text output — the model hasn't
+        // seen the image yet and is guessing. The next round (with the actual
+        // image injected as a user message) will produce the real answer.
+        if (!this.pendingSnapshotImage) {
+          this.callbacks.onText(fullText.trim());
+          this.callbacks.onIoLine("misty", fullText.trim());
+        } else {
+          log("system", "suppressed text output while snapshot pending (model hasn't seen image yet)", { text: fullText.trim() });
+        }
       }
 
       // Persist the full multi-step conversation (tool calls + results) into history
@@ -576,7 +583,7 @@ ${task}
         this.history.push({
           role: "user",
           content: [
-            { type: "text", text: "[system] The webcam snapshot has been captured. Here is the image — analyze it and describe what you see to the user via respondToUser." },
+            { type: "text", text: "[system] The webcam snapshot has been captured. Here is the image — analyze it and describe what you see to the user via respondToUser. Ignore any previous text you may have generated before seeing this image." },
             { type: "image", image: imageBase64, mediaType: "image/jpeg" },
           ],
         } as any);
