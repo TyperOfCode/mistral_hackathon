@@ -27,12 +27,24 @@
   // Track unsent user transcript segments
   let unsentTexts = [];
 
+  // --- Glasses frame state ---
+  let glassesFrameEl = null;
+  let pendingGlassesFrame = null;
+  let displayedGlassesBlobUrl = null;
+  let glassesRafScheduled = false;
+  let glassesFrameCount = 0;
+  let lastGlassesFrameTime = 0;
+  const GLASSES_TIMEOUT_MS = 3000; // fall back to webcam after 3s without frames
+  let glassesTimeoutTimer = null;
+  let isGlassesActive = false;
+
   // --- DOM refs ---
   const micIndicator = document.getElementById("mic-indicator");
   const ioPanel = document.getElementById("io-panel");
   const ioLinesEl = document.getElementById("io-lines");
   const errorDisplay = document.getElementById("error-display");
   const wakeIndicator = document.getElementById("wake-indicator");
+  const sourceIndicator = document.getElementById("source-indicator");
 
   // --- Audio Capture ---
   async function initAudio() {
@@ -115,12 +127,19 @@
   function connectWS() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
       console.log("WebSocket connected");
     };
 
     ws.onmessage = (e) => {
+      // Binary data = JPEG frame from glasses
+      if (e.data instanceof ArrayBuffer) {
+        handleGlassesFrame(e.data);
+        return;
+      }
+
       try {
         const msg = JSON.parse(e.data);
         handleServerMessage(msg);
@@ -137,6 +156,72 @@
     ws.onerror = (err) => {
       console.error("WebSocket error:", err);
     };
+  }
+
+  // --- Glasses frame handling ---
+  function handleGlassesFrame(data) {
+    if (!glassesFrameEl) {
+      glassesFrameEl = document.getElementById("glasses-frame");
+    }
+
+    // Revoke previous pending blob
+    if (pendingGlassesFrame) URL.revokeObjectURL(pendingGlassesFrame);
+    pendingGlassesFrame = URL.createObjectURL(new Blob([data], { type: "image/jpeg" }));
+    glassesFrameCount++;
+    lastGlassesFrameTime = Date.now();
+
+    if (glassesFrameCount % 100 === 0) {
+      console.log("[glasses] Frames received:", glassesFrameCount);
+    }
+
+    // Activate glasses mode
+    if (!isGlassesActive) {
+      setGlassesActive(true);
+    }
+
+    // Reset fallback timeout
+    clearTimeout(glassesTimeoutTimer);
+    glassesTimeoutTimer = setTimeout(() => {
+      setGlassesActive(false);
+    }, GLASSES_TIMEOUT_MS);
+
+    // Batch rendering to rAF
+    if (!glassesRafScheduled) {
+      glassesRafScheduled = true;
+      requestAnimationFrame(() => {
+        glassesRafScheduled = false;
+        if (pendingGlassesFrame && glassesFrameEl) {
+          if (displayedGlassesBlobUrl) URL.revokeObjectURL(displayedGlassesBlobUrl);
+          displayedGlassesBlobUrl = pendingGlassesFrame;
+          pendingGlassesFrame = null;
+          glassesFrameEl.src = displayedGlassesBlobUrl;
+        }
+      });
+    }
+  }
+
+  function setGlassesActive(active) {
+    isGlassesActive = active;
+    const webcamEl = document.getElementById("webcam");
+
+    if (active) {
+      // Show glasses frame, hide webcam
+      if (glassesFrameEl) glassesFrameEl.style.display = "block";
+      if (webcamEl) webcamEl.style.display = "none";
+      if (sourceIndicator) {
+        sourceIndicator.className = "source-glasses";
+        sourceIndicator.querySelector(".source-label").textContent = "GLASSES";
+      }
+    } else {
+      // Fall back to webcam
+      if (glassesFrameEl) glassesFrameEl.style.display = "none";
+      if (webcamEl) webcamEl.style.display = "block";
+      if (sourceIndicator) {
+        sourceIndicator.className = "source-webcam";
+        sourceIndicator.querySelector(".source-label").textContent = "WEBCAM";
+      }
+      console.log("[glasses] No frames for " + GLASSES_TIMEOUT_MS + "ms, falling back to webcam");
+    }
   }
 
   function handleServerMessage(msg) {

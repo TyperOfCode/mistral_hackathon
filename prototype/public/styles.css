@@ -22,6 +22,17 @@ body {
   z-index: 0;
 }
 
+/* Glasses frame background — fullscreen behind HUD, above webcam */
+#glasses-frame {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  object-fit: cover;
+  z-index: 1;
+}
+
 /* HUD overlay */
 #hud {
   position: fixed;
@@ -249,4 +260,28 @@ body {
 
 #error-display.hidden {
   display: none;
+}
+
+/* Video source indicator */
+#source-indicator {
+  position: absolute;
+  top: 16px;
+  right: 230px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.5);
+  padding: 6px 12px;
+  border-radius: 20px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+#source-indicator.source-glasses .source-label {
+  color: #4ade80;
+}
+
+#source-indicator.source-webcam .source-label {
+  color: #777;
 }

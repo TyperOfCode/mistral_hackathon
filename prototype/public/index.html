@@ -7,8 +7,11 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <!-- Webcam background -->
+  <!-- Webcam background (fallback when no glasses feed) -->
   <video id="webcam" autoplay playsinline muted></video>
+
+  <!-- Glasses frame background (shown when receiving glasses stream) -->
+  <img id="glasses-frame" alt="Glasses stream" style="display:none;">
 
   <div id="hud">
     <!-- Mic indicator (top-right) -->
@@ -21,6 +24,11 @@
     <div id="wake-indicator" class="asleep">
       <div class="wake-dot"></div>
       <span class="wake-label">MISTY</span>
+    </div>
+
+    <!-- Video source indicator -->
+    <div id="source-indicator" class="source-webcam">
+      <span class="source-label">WEBCAM</span>
     </div>
 
     <!-- Single IO panel -->
