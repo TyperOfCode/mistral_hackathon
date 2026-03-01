@@ -233,6 +233,62 @@ body {
   color: #777;
 }
 
+/* Status bar */
+#status-bar {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#status-bar.hidden {
+  display: none;
+}
+
+.status-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 6px 12px;
+  border-radius: 20px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+.status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  animation: status-pulse 1.4s ease-in-out infinite;
+}
+
+.status-chip.status-thinking .status-dot {
+  background: #82b4ff;
+  box-shadow: 0 0 8px #82b4ff;
+}
+
+.status-chip.status-thinking .status-label {
+  color: #82b4ff;
+}
+
+.status-chip.status-working .status-dot {
+  background: rgba(130, 230, 160, 1);
+  box-shadow: 0 0 8px rgba(130, 230, 160, 0.8);
+}
+
+.status-chip.status-working .status-label {
+  color: rgba(130, 230, 160, 0.95);
+}
+
+@keyframes status-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.85); }
+}
+
 /* Error display */
 #error-display {
   position: absolute;

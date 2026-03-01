@@ -27,6 +27,7 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
   // --- Wake word state ---
   let isAwake = false;
   let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+  let orchestratorBusy = false;
 
   function setAwake(awake: boolean): void {
     if (isAwake === awake) return;
@@ -37,6 +38,8 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
 
   function renewWakeTimer(): void {
     if (wakeTimer) clearTimeout(wakeTimer);
+    // Don't start the sleep countdown while the orchestrator is busy
+    if (orchestratorBusy) return;
     wakeTimer = setTimeout(() => {
       setAwake(false);
     }, WAKE_TIMEOUT_MS);
@@ -102,6 +105,19 @@ export function handleConnection(ws: WebSocket, apiKey: string): void {
       send({ type: "display_image", url, alt });
     },
     onRequestSnapshot: () => requestSnapshot(),
+    onStatusUpdate: (entity, state, label) => {
+      send({ type: "status_update", entity, state, label } as any);
+    },
+    onBusyStateChange: (busy) => {
+      orchestratorBusy = busy;
+      if (busy) {
+        // Orchestrator is processing — clear any pending sleep timer
+        if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
+      } else if (isAwake) {
+        // Orchestrator finished — start the sleep countdown
+        renewWakeTimer();
+      }
+    },
     onError: (err) => {
       send({ type: "error", text: err.message });
     },

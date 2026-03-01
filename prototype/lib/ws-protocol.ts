@@ -51,10 +51,18 @@ export type RequestSnapshotMsg = {
   id: string;    // unique ID to correlate response
 };
 
+export type StatusUpdateMsg = {
+  type: "status_update";
+  entity: string;     // "orchestrator" | "agent:<name>"
+  state: "thinking" | "working" | "idle" | "completed" | "errored";
+  label?: string;     // e.g. "Misty is thinking..."
+};
+
 export type ServerMsg =
   | TranscriptionMsg
   | IoLineMsg
   | ErrorMsg
   | WakeStateMsg
   | DisplayImageMsg
-  | RequestSnapshotMsg;
+  | RequestSnapshotMsg
+  | StatusUpdateMsg;

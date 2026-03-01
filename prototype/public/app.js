@@ -27,12 +27,16 @@
   // Track unsent user transcript segments
   let unsentTexts = [];
 
+  // Status tracking
+  let statuses = new Map(); // entity -> { state, label }
+
   // --- DOM refs ---
   const micIndicator = document.getElementById("mic-indicator");
   const ioPanel = document.getElementById("io-panel");
   const ioLinesEl = document.getElementById("io-lines");
   const errorDisplay = document.getElementById("error-display");
   const wakeIndicator = document.getElementById("wake-indicator");
+  const statusBar = document.getElementById("status-bar");
 
   // --- Audio Capture ---
   async function initAudio() {
@@ -156,6 +160,9 @@
       case "wake_state":
         handleWakeState(msg);
         break;
+      case "status_update":
+        handleStatusUpdate(msg);
+        break;
       case "error":
         showError(msg.text);
         break;
@@ -165,6 +172,31 @@
   // --- Wake state ---
   function handleWakeState(msg) {
     wakeIndicator.className = msg.awake ? "awake" : "asleep";
+  }
+
+  // --- Status updates ---
+  function handleStatusUpdate(msg) {
+    if (msg.state === "idle" || msg.state === "completed" || msg.state === "errored") {
+      statuses.delete(msg.entity);
+    } else {
+      statuses.set(msg.entity, { state: msg.state, label: msg.label || msg.entity });
+    }
+    renderStatusBar();
+  }
+
+  function renderStatusBar() {
+    if (statuses.size === 0) {
+      statusBar.classList.add("hidden");
+      statusBar.innerHTML = "";
+      return;
+    }
+
+    let html = "";
+    for (const [, { state, label }] of statuses) {
+      html += `<div class="status-chip status-${escapeHtml(state)}"><div class="status-dot"></div><span class="status-label">${escapeHtml(label)}</span></div>`;
+    }
+    statusBar.innerHTML = html;
+    statusBar.classList.remove("hidden");
   }
 
   // --- IO Line handling ---
