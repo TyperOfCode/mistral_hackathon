@@ -12,9 +12,9 @@ android {
         applicationId = "com.vibevision.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
-        buildConfigField("String", "VERSION_DISPLAY", "\"1.3\"")
+        versionCode = 7
+        versionName = "1.6"
+        buildConfigField("String", "VERSION_DISPLAY", "\"1.6\"")
     }
 
     buildTypes {

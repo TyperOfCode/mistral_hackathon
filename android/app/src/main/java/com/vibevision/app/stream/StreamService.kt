@@ -107,7 +107,7 @@ class StreamService(
                 val session = Wearables.startStreamSession(
                     context,
                     deviceSelector,
-                    StreamConfiguration(VideoQuality.MEDIUM, 24)
+                    StreamConfiguration(VideoQuality.HIGH, 24)
                 )
                 streamSession = session
                 Log.i(TAG, "Camera stream session started")
@@ -228,10 +228,16 @@ class StreamService(
                 i++
             }
 
+            // Center-crop to 16:9 landscape from the portrait frame
+            val cropW = frame.width
+            val cropH = frame.width * 9 / 16
+            val cropTop = (frame.height - cropH) / 2
+            val cropRect = Rect(0, cropTop, cropW, cropTop + cropH)
+
             val yuvImage = YuvImage(nv21, ImageFormat.NV21, frame.width, frame.height, null)
             jpegStream.reset()
-            yuvImage.compressToJpeg(Rect(0, 0, frame.width, frame.height), 50, jpegStream)
-            // Return ByteString directly from internal buffer — avoids toByteArray() + toByteString() double-copy
+            yuvImage.compressToJpeg(cropRect, 80, jpegStream)
+
             jpegStream.rawBuffer().toByteString(0, jpegStream.rawCount())
         } catch (e: Exception) {
             Log.w(TAG, "Frame conversion failed", e)
