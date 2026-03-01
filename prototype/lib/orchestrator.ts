@@ -31,7 +31,7 @@ export class Orchestrator {
   private queue: MessageQueue;
   private processing = false;
   private closed = false;
-  private resetAbortTimeout: (() => void) | null = null; // shared with waitForAgent
+  private resetAbortTimeout: (() => void) | null = null;
   private callbacks: OrchestratorCallbacks;
 
   constructor(apiKey: string, queue: MessageQueue, callbacks: OrchestratorCallbacks) {
@@ -94,7 +94,7 @@ ${agentList}
 ## Tools
 - spawnAgent: Create a new agent with a short name + brief task command. Agents automatically get the chat history for context — no need to repeat what the user said.
 - messageAgent: Send a follow-up to a running agent.
-- wait: Sleep for a number of seconds. You MUST use this whenever you need to give an agent time to finish before continuing. There is no way to detect agent completion automatically — you must wait and then check the agent's status in the Active Agents list.
+- pingAfter: Schedule a non-blocking check-in ping after N seconds. Returns immediately. After the delay, you'll be prompted to review the Active Agents list. Use this after spawning agents so you get reminded to check on them.
 - respondToUser: Speak to the user via TTS. Use EARLY and OFTEN. Update them on progress — never leave them in silence.
 - displayImage: Show an image from sandbox on the user's display.
 - takeSnapshot: Capture a webcam photo and display it to the user. ONLY when the user explicitly asks for it — NEVER proactively. You CANNOT see the image yourself.
@@ -102,7 +102,7 @@ ${agentList}
 ## Workflow
 1. IMMEDIATELY call respondToUser to acknowledge ("Got it, spinning that up now!") AND spawnAgent in the same step. Speed matters more than a perfect plan.
 2. Run multiple agents in parallel for independent tasks.
-3. After spawning an agent, use the wait tool (e.g. 15-30 seconds) to give it time to finish, then check the Active Agents list for its status. Repeat if still running.
+3. After spawning an agent, call pingAfter (e.g. 10-15 seconds) so you get reminded to check on it. This returns instantly — you can keep talking to the user in the meantime. When the ping fires, check the Active Agents list and respond accordingly.
 4. When agents report back, tell the user the result with respondToUser RIGHT AWAY.
 5. If something needs correction, messageAgent with specific feedback.
 6. NEVER guess file paths — wait for agent to confirm.
@@ -429,19 +429,19 @@ ${task}
               }
             },
           }),
-          wait: tool({
-            description: "Wait for a specified number of seconds before continuing. Use to give agents time to finish or to pause between steps.",
+          pingAfter: tool({
+            description: "Schedule a non-blocking check-in after a delay. Returns immediately. After the delay a system ping is enqueued so you can review agent progress. Use after spawning agents.",
             inputSchema: z.object({
-              seconds: z.number().describe("Number of seconds to wait"),
+              seconds: z.number().describe("Seconds until the ping fires (1-120)"),
             }),
             execute: async ({ seconds }) => {
               const capped = Math.min(Math.max(seconds, 1), 120);
-              log("tool_call", "wait", { seconds: capped });
-              if (this.resetAbortTimeout) this.resetAbortTimeout();
-              await new Promise((r) => setTimeout(r, capped * 1000));
-              if (this.resetAbortTimeout) this.resetAbortTimeout();
-              log("tool_result", "wait", { waited: capped });
-              return { waited: capped };
+              log("tool_call", "pingAfter", { seconds: capped });
+              setTimeout(() => {
+                this.enqueue("system", "Scheduled ping — check Active Agents status and update the user.");
+              }, capped * 1000);
+              log("tool_result", "pingAfter", { scheduled: true, inSeconds: capped });
+              return { scheduled: true, pingInSeconds: capped };
             },
           }),
         },
