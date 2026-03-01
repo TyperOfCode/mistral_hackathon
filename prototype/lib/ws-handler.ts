@@ -8,7 +8,7 @@ import { log } from "./logger.js";
 import { TtsClient } from "./tts-client.js";
 
 const WAKE_WORD = "misty";
-const WAKE_TIMEOUT_MS = 3000;
+const WAKE_TIMEOUT_MS = 2000;
 const SNAPSHOT_TIMEOUT_MS = 10000;
 
 const MAX_BUFFER = 1024 * 1024; // 1 MB — drop frames for slow viewers

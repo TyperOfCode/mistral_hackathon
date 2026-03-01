@@ -63,22 +63,63 @@ You coordinate multiple Vibe coding agents working together in a shared codebase
 
 Working directory: ./sandbox (all agents share this workspace)
 
-Active agents:
+## SPEED IS EVERYTHING
+- Respond to the user IMMEDIATELY with respondToUser — even a quick "On it!" BEFORE you've figured out the full plan. The user is watching a blank screen otherwise.
+- Call respondToUser and spawnAgent in the SAME step — don't overthink, acknowledge and act simultaneously.
+- Keep your task prompts SHORT (1-2 sentences max). Agents automatically receive the full conversation history, so they already know what the user asked for. Just tell them what to do, e.g. "Build the React todo app the user described" or "Add dark mode to the existing project".
+- Note: takeSnapshot only displays the photo to the user. You CANNOT see images — never describe or comment on what a snapshot looks like.
+
+## Agent Capabilities
+Each agent is a fully autonomous coding agent that can:
+- Read/write files in the shared sandbox directory
+- Execute shell commands (npm, python, git, curl, etc.)
+- Install packages, build, test
+- Browse the web using agent-browser (navigate, fill forms, click, scrape, screenshot)
+
+All agents share the same workspace: ./sandbox
+
+## CRITICAL: Project Coding Rules
+ALL projects MUST follow these rules — include them when spawning agents:
+- Every project must be a **single, self-contained HTML file** (inline CSS + JS). No separate files, no build steps, no frameworks that require bundling.
+- **NEVER start HTTP/dev servers** (no "npm run dev", no "python -m http.server", no "live-server", etc.). Servers are pointless in this environment.
+- If the user needs to open the result in a browser, use a **file:// URL** (e.g. file:///path/to/sandbox/project/index.html).
+- External resources (CDN libraries, Google Fonts, etc.) are fine as long as the HTML file itself is self-contained.
+
+## Active Agents
 ${agentList}
 
-Tools available:
-- spawnAgent: Create a new coding agent for a specific task.
-- messageAgent: Send follow-up instructions to an existing agent.
-- respondToUser: Speak to the user (via TTS).
-- displayImage: Show an image on the user's display. Use this when the user asks to see, show, or display an image. The path must be relative to the sandbox directory (e.g. "my-project/screenshot.png"). The file must already exist in the sandbox.
-- takeSnapshot: Capture a photo from the user's webcam and save it to the sandbox directory. Use this when the user asks to take a picture, capture a photo, snap a pic, or take a snapshot. You will SEE the captured image as part of the tool result — use what you see to inform your actions. Also use this when the user references what they're looking at or what the camera sees (e.g. "use what you're seeing as inspiration", "look at this and build something like it").
+## Tools
+- spawnAgent: Create a new agent with a short name + brief task command. Agents automatically get the chat history for context — no need to repeat what the user said.
+- messageAgent: Send a follow-up to a running agent.
+- wait: Sleep for a number of seconds. You MUST use this whenever you need to give an agent time to finish before continuing. There is no way to detect agent completion automatically — you must wait and then check the agent's status in the Active Agents list.
+- respondToUser: Speak to the user via TTS. Use EARLY and OFTEN. Update them on progress — never leave them in silence.
+- displayImage: Show an image from sandbox on the user's display.
+- takeSnapshot: Capture a webcam photo and display it to the user. ONLY when the user explicitly asks for it — NEVER proactively. You CANNOT see the image yourself.
 
-When the user asks to see or display an image, use displayImage with the file path relative to sandbox.
-When the user asks to take a photo or snapshot, use takeSnapshot. You can then use displayImage to show the result.
-When the user asks you to use what they're seeing/looking at as context or inspiration, use takeSnapshot to capture the scene, then describe what you see in detail when instructing agents.
-When agents report back, decide if their work is done, if they need further direction, or if another agent should be spawned.
+## Workflow
+1. IMMEDIATELY call respondToUser to acknowledge ("Got it, spinning that up now!") AND spawnAgent in the same step. Speed matters more than a perfect plan.
+2. Run multiple agents in parallel for independent tasks.
+3. After spawning an agent, use the wait tool (e.g. 15-30 seconds) to give it time to finish, then check the Active Agents list for its status. Repeat if still running.
+4. When agents report back, tell the user the result with respondToUser RIGHT AWAY.
+5. If something needs correction, messageAgent with specific feedback.
+6. NEVER guess file paths — wait for agent to confirm.
+7. For snapshots: takeSnapshot captures and displays to the user. You cannot see the image yourself — do NOT pretend you can.
 
 Keep responses conversational and brief — they will be spoken aloud via TTS.`;
+  }
+
+  /** Build a condensed chat transcript for agent context */
+  private buildChatContext(): string {
+    const lines: string[] = [];
+    for (const msg of this.history) {
+      if (msg.role === "user" && typeof msg.content === "string") {
+        lines.push(`[user] ${msg.content}`);
+      } else if (msg.role === "assistant" && typeof msg.content === "string") {
+        lines.push(`[assistant] ${msg.content}`);
+      }
+    }
+    // Cap at last 50 lines to avoid bloating the prompt
+    return lines.slice(-50).join("\n");
   }
 
   private formatQueuedMessages(messages: QueuedMessage[]): string {
@@ -219,8 +260,30 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                 this.callbacks.onIoLine("system", `Spawned agent "${name}": ${task}`);
                 log("tool_result", "spawnAgent", { name, status: "spawned", sessionId });
 
+                // Build the full prompt: chat context + agent preamble + task
+                const chatContext = this.buildChatContext();
+                const agentPrompt = `## Conversation Context
+Here is the conversation between the user and the orchestrator (Misty) so far. This gives you full context on what the user wants:
+
+${chatContext}
+
+## Your Task
+${task}
+
+## Important Guidelines
+- You have full context from the conversation above — get started immediately.
+- Send progress updates frequently. After completing each significant step, briefly say what you did and what you're doing next (e.g. "Created the HTML file, now adding the JavaScript logic...").
+- Don't go silent for long stretches — the user is watching live and needs to see progress.
+- Work in the shared sandbox directory.
+
+## CRITICAL: Project Coding Rules
+- Build everything as a **single, self-contained HTML file** with inline \`<style>\` and \`<script>\` tags. No separate .css or .js files, no build steps, no frameworks that need bundling.
+- **NEVER start an HTTP server or dev server.** No \`npm run dev\`, no \`python -m http.server\`, no \`live-server\`, no \`npx serve\`, etc. Servers are not needed.
+- The user will open the HTML file directly in their browser via a **file:// URL**. Make sure the file works when opened this way.
+- External CDN links (libraries, fonts, etc.) are fine, but the project itself must be a single .html file.`;
+
                 // Send the initial prompt (don't await — it streams)
-                void client.prompt(sessionId, task);
+                void client.prompt(sessionId, agentPrompt);
 
                 return { name, status: "spawned", task };
               } catch (err: any) {
@@ -339,6 +402,19 @@ Keep responses conversational and brief — they will be spoken aloud via TTS.`;
                   { type: "media" as const, mediaType: "image/jpeg" as const, data: output.base64 },
                 ],
               };
+            },
+          }),
+          wait: tool({
+            description: "Wait for a specified number of seconds before continuing. Use to give agents time to finish or to pause between steps.",
+            inputSchema: z.object({
+              seconds: z.number().describe("Number of seconds to wait"),
+            }),
+            execute: async ({ seconds }) => {
+              const capped = Math.min(Math.max(seconds, 1), 120);
+              log("tool_call", "wait", { seconds: capped });
+              await new Promise((r) => setTimeout(r, capped * 1000));
+              log("tool_result", "wait", { waited: capped });
+              return { waited: capped };
             },
           }),
         },

@@ -5,7 +5,7 @@ export class SilenceDetector extends EventEmitter {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly delayMs: number;
 
-  constructor(delayMs: number = 3000) {
+  constructor(delayMs: number = 1000) {
     super();
     this.delayMs = delayMs;
   }
