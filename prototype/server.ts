@@ -41,8 +41,8 @@ const MIME: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
-// Sandbox directory (for serving agent-created files like images)
-const SANDBOX_DIR = path.join(__dirname, "..", "sandbox");
+// Sandbox directory (for serving agent-created files)
+const SANDBOX_DIR = path.join(__dirname, "sandbox");
 
 // Static file server
 const server = http.createServer((req, res) => {

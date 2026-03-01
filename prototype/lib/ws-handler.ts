@@ -153,9 +153,6 @@ export function handleConnection(ws: WebSocket, apiKey: string, browserClients: 
     onIoLine: (source, text) => {
       send({ type: "io_line", source, text });
     },
-    onDisplayImage: (url, alt) => {
-      send({ type: "display_image", url, alt });
-    },
     onOpenUrl: (url) => {
       send({ type: "open_url", url });
     },
