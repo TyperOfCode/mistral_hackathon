@@ -252,9 +252,10 @@ body {
 }
 .io-line.meta-line .io-source { opacity: 0.4; }
 
-/* Partial / unsent transcription */
-.io-line.partial { color: var(--white-30); }
-.io-line.unsent  { color: var(--white-45); }
+/* Pending transcription — word-level coloring */
+.word-ephemeral { color: var(--white-30); }
+.word-active    { color: var(--white); }
+.word-wake      { color: var(--cyan-50); }
 
 /* Images */
 .io-image-line { display: flex; flex-direction: column; align-items: flex-start; }

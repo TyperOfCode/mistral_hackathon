@@ -173,6 +173,7 @@
     if (msg.awake) {
       handleTtsStop();
     }
+    renderIoLines();
   }
 
   // --- Status updates ---
@@ -272,11 +273,18 @@
 
     if (text.length === 0) return;
 
-    appendIoLine("user", text);
+    // Only commit as a permanent line if it will actually be processed
+    const willProcess = isAwake || /\bmisty\b/i.test(text);
+
+    if (willProcess) {
+      appendIoLine("user", text);
+    } else {
+      renderIoLines(); // clear pending transcript from display
+    }
 
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "send_text", text: text }));
-      if (isAwake) setProcessing(true);
+      if (willProcess) setProcessing(true);
     }
   }
 
@@ -375,27 +383,47 @@
 
     lastRenderedLineCount = ioLines.length;
 
-    // Unsent transcript segments
+    // Pending transcription — per-word grey/white coloring
+    const pendingTokens = [];
     for (let j = 0; j < unsentTexts.length; j++) {
-      const div = document.createElement("div");
-      div.className = "io-line unsent";
-      const src = document.createElement("span");
-      src.className = "io-source";
-      src.textContent = "you";
-      div.appendChild(src);
-      div.appendChild(document.createTextNode(unsentTexts[j]));
-      fragments.push(div);
+      if (pendingTokens.length > 0) pendingTokens.push(" ");
+      pendingTokens.push.apply(pendingTokens, unsentTexts[j].split(/(\s+)/));
+    }
+    if (partialBuffer.trim().length > 0) {
+      if (pendingTokens.length > 0) pendingTokens.push(" ");
+      pendingTokens.push.apply(pendingTokens, partialBuffer.trim().split(/(\s+)/));
     }
 
-    // Current partial buffer
-    if (partialBuffer.trim().length > 0) {
+    if (pendingTokens.length > 0) {
       const div = document.createElement("div");
-      div.className = "io-line partial";
+      div.className = "io-line source-user";
       const src = document.createElement("span");
       src.className = "io-source";
       src.textContent = "you";
       div.appendChild(src);
-      div.appendChild(document.createTextNode(partialBuffer));
+
+      let activated = isAwake;
+      for (let w = 0; w < pendingTokens.length; w++) {
+        const token = pendingTokens[w];
+        if (!token) continue;
+        // Whitespace — pass through
+        if (/^\s+$/.test(token)) {
+          div.appendChild(document.createTextNode(token));
+          continue;
+        }
+        const span = document.createElement("span");
+        const cleaned = token.toLowerCase().replace(/[,.!?;:'"]/g, "");
+        if (!activated && cleaned === "misty") {
+          span.className = "word-wake";
+          activated = true;
+        } else if (activated) {
+          span.className = "word-active";
+        } else {
+          span.className = "word-ephemeral";
+        }
+        span.textContent = token;
+        div.appendChild(span);
+      }
       fragments.push(div);
     }
 
