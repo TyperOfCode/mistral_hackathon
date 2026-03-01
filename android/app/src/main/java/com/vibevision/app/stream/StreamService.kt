@@ -29,6 +29,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
@@ -112,13 +113,19 @@ class StreamService(
                 Log.i(TAG, "Camera stream session started")
 
                 // Monitor session state as child coroutine — auto-cancelled with streamJob
+                // Skip the initial STOPPED emission — only react to STOPPED after
+                // we've seen the session actually start (STARTING/STARTED/STREAMING)
                 launch {
+                    var hasStarted = false
                     session.state.collect { sessionState ->
-                        Log.d(TAG, "Stream session state: $sessionState")
-                        if (sessionState == StreamSessionState.STOPPED) {
+                        Log.d(TAG, "Stream session state: $sessionState (hasStarted=$hasStarted)")
+                        if (sessionState != StreamSessionState.STOPPED) {
+                            hasStarted = true
+                        }
+                        if (sessionState == StreamSessionState.STOPPED && hasStarted) {
                             if (_state.value.isStreaming) {
                                 Log.i(TAG, "Stream session stopped externally")
-                                _state.update { it.copy(isStreaming = false) }
+                                cleanup()
                             }
                         }
                     }
@@ -165,10 +172,7 @@ class StreamService(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Capture error", e)
-                _state.update { it.copy(
-                    isStreaming = false,
-                    error = "Capture error: ${e.message}"
-                ) }
+                cleanup(error = "Capture error: ${e.message}")
             }
         }
     }
@@ -228,7 +232,7 @@ class StreamService(
             jpegStream.reset()
             yuvImage.compressToJpeg(Rect(0, 0, frame.width, frame.height), 50, jpegStream)
             // Return ByteString directly from internal buffer — avoids toByteArray() + toByteString() double-copy
-            ByteString.of(jpegStream.rawBuffer(), 0, jpegStream.rawCount())
+            jpegStream.rawBuffer().toByteString(0, jpegStream.rawCount())
         } catch (e: Exception) {
             Log.w(TAG, "Frame conversion failed", e)
             null

@@ -12,8 +12,9 @@ android {
         applicationId = "com.vibevision.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 4
+        versionName = "1.3"
+        buildConfigField("String", "VERSION_DISPLAY", "\"1.3\"")
     }
 
     buildTypes {
@@ -33,6 +34,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -46,6 +48,7 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
+    implementation(libs.google.material)
 
     // Meta Wearables SDK
     implementation(libs.meta.wearables.core)

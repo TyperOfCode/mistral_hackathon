@@ -10,7 +10,9 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
@@ -57,15 +59,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestWearablePermissionAndShow() {
-        val statusResult = Wearables.checkPermissionStatus(Permission.CAMERA)
-        statusResult.onFailure { error, _ ->
-            android.util.Log.w("MainActivity", "Permission check failed: ${error.description}")
-        }
+        lifecycleScope.launch {
+            val statusResult = Wearables.checkPermissionStatus(Permission.CAMERA)
+            statusResult.onFailure { error, _ ->
+                android.util.Log.w("MainActivity", "Permission check failed: ${error.description}")
+            }
 
-        if (statusResult.getOrNull() == PermissionStatus.Granted) {
-            showApp()
-        } else {
-            wearablePermissionLauncher.launch(Permission.CAMERA)
+            if (statusResult.getOrNull() == PermissionStatus.Granted) {
+                showApp()
+            } else {
+                wearablePermissionLauncher.launch(Permission.CAMERA)
+            }
         }
     }
 

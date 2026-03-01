@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.vibevision.app.BuildConfig
 import com.vibevision.app.wearables.WearablesState
 
 @Composable
@@ -37,14 +38,14 @@ fun HomeScreen(
     onStopStreaming: () -> Unit,
     onRegister: () -> Unit
 ) {
-    var serverUrl by remember { mutableStateOf("ws://10.0.2.2:8080") }
+    var serverUrl by remember { mutableStateOf("ws://localhost:8080") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0A0A0A))
             .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.Top,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
@@ -57,7 +58,7 @@ fun HomeScreen(
 
         // Registration status
         val needsRegistration = wearablesState.registrationState != null &&
-            wearablesState.registrationState != RegistrationState.Registered
+            wearablesState.registrationState !is RegistrationState.Registered
 
         if (needsRegistration) {
             Text(
@@ -136,5 +137,13 @@ fun HomeScreen(
                 fontSize = 14.sp
             )
         }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        Text(
+            text = "v${BuildConfig.VERSION_DISPLAY}",
+            color = Color(0xFF888888),
+            fontSize = 14.sp
+        )
     }
 }
