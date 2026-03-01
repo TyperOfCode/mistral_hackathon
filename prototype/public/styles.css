@@ -23,14 +23,16 @@ body {
 }
 
 /* Glasses frame background — fullscreen behind HUD, above webcam */
+/* Uses contain to preserve the full 16:9 center-crop from the glasses */
 #glasses-frame {
   position: fixed;
   top: 0;
   left: 0;
   width: 100vw;
   height: 100vh;
-  object-fit: cover;
+  object-fit: contain;
   z-index: 1;
+  background: #000;
 }
 
 /* HUD overlay */
@@ -46,7 +48,7 @@ body {
 /* Mic indicator */
 #mic-indicator {
   position: absolute;
-  top: 16px;
+  bottom: 16px;
   right: 16px;
   display: flex;
   align-items: center;
@@ -205,7 +207,7 @@ body {
 /* Wake word indicator */
 #wake-indicator {
   position: absolute;
-  top: 16px;
+  bottom: 16px;
   right: 120px;
   display: flex;
   align-items: center;
@@ -247,7 +249,7 @@ body {
 /* Error display */
 #error-display {
   position: absolute;
-  bottom: 90px;
+  bottom: 60px;
   left: 50%;
   transform: translateX(-50%);
   background: rgba(200, 0, 0, 0.8);
@@ -265,7 +267,7 @@ body {
 /* Video source indicator */
 #source-indicator {
   position: absolute;
-  top: 16px;
+  bottom: 16px;
   right: 230px;
   display: flex;
   align-items: center;
