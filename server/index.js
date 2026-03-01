@@ -5,7 +5,7 @@ const MAX_BUFFER = 1024 * 1024; // 1 MB — drop frames for slow viewers
 const MAX_SENDERS = 1;
 const HANDSHAKE_TIMEOUT_MS = 5000;
 
-const wss = new WebSocketServer({ port: PORT, maxPayload: 512 * 1024 });
+const wss = new WebSocketServer({ port: PORT, maxPayload: 2 * 1024 * 1024 });
 
 const senders = new Set();
 const viewers = new Set();

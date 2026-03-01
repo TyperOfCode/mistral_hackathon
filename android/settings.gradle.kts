@@ -16,10 +16,15 @@ dependencyResolutionManagement {
         maven {
             url = uri("https://maven.pkg.github.com/facebook/meta-wearables-dat-android")
             credentials {
-                username = ""
-                password = providers.gradleProperty("github_token").orElse(
-                    providers.environmentVariable("GITHUB_TOKEN")
-                ).getOrElse("")
+                val localProps = java.util.Properties().apply {
+                    val f = file("local.properties")
+                    if (f.exists()) load(f.inputStream())
+                }
+                val token = localProps.getProperty("github_token")
+                    ?: providers.environmentVariable("GITHUB_TOKEN").orNull
+                    ?: ""
+                username = if (token.isNotEmpty()) "token" else ""
+                password = token
             }
         }
     }
