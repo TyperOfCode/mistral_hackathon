@@ -76,10 +76,17 @@ IMPORTANT: You CANNOT write code, run shell commands, or access files yourself. 
 Each agent is a fully autonomous coding agent that can:
 - Read/write files in the shared sandbox directory
 - Execute shell commands (npm, python, git, curl, etc.)
-- Install packages, run dev servers, build, test
+- Install packages, build, test
 - Browse the web using agent-browser (navigate, fill forms, click, scrape, screenshot)
 
 All agents share the same workspace: ./sandbox
+
+## CRITICAL: Project Coding Rules
+ALL projects MUST follow these rules — include them when spawning agents:
+- Every project must be a **single, self-contained HTML file** (inline CSS + JS). No separate files, no build steps, no frameworks that require bundling.
+- **NEVER start HTTP/dev servers** (no "npm run dev", no "python -m http.server", no "live-server", etc.). Servers are pointless in this environment.
+- If the user needs to open the result in a browser, use a **file:// URL** (e.g. file:///path/to/sandbox/project/index.html).
+- External resources (CDN libraries, Google Fonts, etc.) are fine as long as the HTML file itself is self-contained.
 
 ## Active Agents
 ${agentList}
@@ -87,7 +94,7 @@ ${agentList}
 ## Tools
 - spawnAgent: Create a new agent with a short name + brief task command. Agents automatically get the chat history for context — no need to repeat what the user said.
 - messageAgent: Send a follow-up to a running agent.
-- waitForAgent: Block until an agent finishes. Use for sequential dependencies.
+- wait: Sleep for a number of seconds. You MUST use this whenever you need to give an agent time to finish before continuing. There is no way to detect agent completion automatically — you must wait and then check the agent's status in the Active Agents list.
 - respondToUser: Speak to the user via TTS. Use EARLY and OFTEN. Update them on progress — never leave them in silence.
 - displayImage: Show an image from sandbox on the user's display.
 - takeSnapshot: Capture a webcam photo and display it to the user. ONLY when the user explicitly asks for it — NEVER proactively. You CANNOT see the image yourself.
@@ -95,7 +102,7 @@ ${agentList}
 ## Workflow
 1. IMMEDIATELY call respondToUser to acknowledge ("Got it, spinning that up now!") AND spawnAgent in the same step. Speed matters more than a perfect plan.
 2. Run multiple agents in parallel for independent tasks.
-3. Use waitForAgent for sequential dependencies.
+3. After spawning an agent, use the wait tool (e.g. 15-30 seconds) to give it time to finish, then check the Active Agents list for its status. Repeat if still running.
 4. When agents report back, tell the user the result with respondToUser RIGHT AWAY.
 5. If something needs correction, messageAgent with specific feedback.
 6. NEVER guess file paths — wait for agent to confirm.
@@ -416,47 +423,19 @@ ${task}
               }
             },
           }),
-          waitForAgent: tool({
-            description: "Wait for a running agent to finish before continuing. Use when the next task depends on this agent's output (e.g. wait for the backend agent to finish before spawning the frontend agent that integrates with it).",
+          wait: tool({
+            description: "Wait for a specified number of seconds before continuing. Use to give agents time to finish or to pause between steps.",
             inputSchema: z.object({
-              name: z.string().describe("The name of the agent to wait for"),
-              timeoutSeconds: z.number().optional().describe("Max seconds to wait (default 120)"),
+              seconds: z.number().describe("Number of seconds to wait"),
             }),
-            execute: async ({ name: agentName, timeoutSeconds }) => {
-              log("tool_call", "waitForAgent", { name: agentName, timeoutSeconds });
-              const agent = this.agents.get(agentName);
-              if (!agent) {
-                return { name: agentName, status: "not_found", error: `Agent "${agentName}" not found` };
-              }
-              // Already finished
-              if (agent.status === "completed" || agent.status === "errored") {
-                return { name: agentName, status: agent.status };
-              }
-              // Heartbeat: log every 10s and reset the stream abort timeout
-              const heartbeat = setInterval(() => {
-                const currentAgent = this.agents.get(agentName);
-                const currentStatus = currentAgent?.status || "unknown";
-                this.callbacks.onIoLine("system", `Waiting for agent "${agentName}"... [${currentStatus}]`);
-                log("tool_call", "waitForAgent heartbeat", { name: agentName, status: currentStatus });
-                // Keep the stream abort timeout alive
-                if (this.resetAbortTimeout) this.resetAbortTimeout();
-              }, 10_000);
-              // Wait for completion
-              const waitTimeout = (timeoutSeconds || 120) * 1000;
-              try {
-                const status = await Promise.race([
-                  new Promise<string>((resolve) => {
-                    const resolvers = this.agentCompletionResolvers.get(agentName) || [];
-                    resolvers.push(resolve);
-                    this.agentCompletionResolvers.set(agentName, resolvers);
-                  }),
-                  new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), waitTimeout)),
-                ]);
-                log("tool_result", "waitForAgent", { name: agentName, status });
-                return { name: agentName, status };
-              } finally {
-                clearInterval(heartbeat);
-              }
+            execute: async ({ seconds }) => {
+              const capped = Math.min(Math.max(seconds, 1), 120);
+              log("tool_call", "wait", { seconds: capped });
+              if (this.resetAbortTimeout) this.resetAbortTimeout();
+              await new Promise((r) => setTimeout(r, capped * 1000));
+              if (this.resetAbortTimeout) this.resetAbortTimeout();
+              log("tool_result", "wait", { waited: capped });
+              return { waited: capped };
             },
           }),
         },
