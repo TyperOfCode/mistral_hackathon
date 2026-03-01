@@ -453,8 +453,15 @@ ${task}
 
       if (fullText.trim()) {
         log("llm_response", "LLM text output", { text: fullText.trim() });
-        this.callbacks.onText(fullText.trim());
-        this.callbacks.onIoLine("misty", fullText.trim());
+        // When a snapshot is pending, suppress text output — the model hasn't
+        // seen the image yet and is guessing. The next round (with the actual
+        // image injected as a user message) will produce the real answer.
+        if (!this.pendingSnapshotImage) {
+          this.callbacks.onText(fullText.trim());
+          this.callbacks.onIoLine("misty", fullText.trim());
+        } else {
+          log("system", "suppressed text output while snapshot pending (model hasn't seen image yet)", { text: fullText.trim() });
+        }
       }
 
       // Persist the full multi-step conversation (tool calls + results) into history
@@ -479,7 +486,7 @@ ${task}
         this.history.push({
           role: "user",
           content: [
-            { type: "text", text: "[system] The webcam snapshot has been captured. Here is the image — analyze it and describe what you see to the user via respondToUser." },
+            { type: "text", text: "[system] The webcam snapshot has been captured. Here is the image — analyze it and describe what you see to the user via respondToUser. Ignore any previous text you may have generated before seeing this image." },
             { type: "image", image: imageBase64, mediaType: "image/jpeg" },
           ],
         } as any);
@@ -504,17 +511,28 @@ ${task}
   /** Strip base64 image data from messages before adding to history to prevent payload bloat */
   private stripBase64FromMessage(msg: ModelMessage): ModelMessage {
     if (!msg || typeof msg !== "object") return msg;
-    const json = JSON.stringify(msg);
-    // Replace long base64 data strings (>200 chars) with a placeholder
-    // Handles both "data":"<base64>" (tool results) and "image":"<base64>" (user messages)
-    const cleaned = json
-      .replace(/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"data":"[image stripped from history]"')
-      .replace(/"image"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"image":"[image stripped from history]"');
-    try {
-      return JSON.parse(cleaned);
-    } catch {
-      return msg;
+    // Handle user messages with content arrays containing image parts
+    if (msg.role === "user" && Array.isArray((msg as any).content)) {
+      const content = (msg as any).content as any[];
+      const hasImage = content.some((p: any) => p.type === "image");
+      if (hasImage) {
+        return {
+          ...msg,
+          content: content.map((p: any) =>
+            p.type === "image"
+              ? { type: "text", text: "[snapshot image — already analyzed]" }
+              : p
+          ),
+        } as any;
+      }
     }
+    // For tool results with embedded base64 data, use string replacement
+    const json = JSON.stringify(msg);
+    if (/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/.test(json)) {
+      const cleaned = json.replace(/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"data":"[image stripped]"');
+      try { return JSON.parse(cleaned); } catch { /* fall through */ }
+    }
+    return msg;
   }
 
   closeAll(): void {
