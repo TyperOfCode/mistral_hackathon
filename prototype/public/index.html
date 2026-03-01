@@ -12,6 +12,9 @@
 <body>
   <video id="webcam" autoplay playsinline muted></video>
 
+  <!-- Glasses frame background (shown when receiving glasses stream) -->
+  <img id="glasses-frame" alt="Glasses stream" style="display:none;">
+
   <div id="hud">
     <div class="hud-corner tl"></div>
     <div class="hud-corner tr"></div>
@@ -26,6 +29,10 @@
       <div id="mic-indicator" class="status-pill mic-off">
         <div class="status-dot"></div>
         <span>MIC</span>
+      </div>
+      <div id="source-indicator" class="status-pill source-webcam">
+        <div class="status-dot"></div>
+        <span>WEBCAM</span>
       </div>
     </div>
 

@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { WebSocketServer, WebSocket } from "ws";
-import { handleConnection } from "./lib/ws-handler.js";
+import { handleConnection, handleSenderConnection } from "./lib/ws-handler.js";
 
 // Load .env.local
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -100,6 +100,11 @@ const server = http.createServer((req, res) => {
 // WebSocket server (noServer mode for path routing)
 const wss = new WebSocketServer({ noServer: true });
 
+// Track browser clients for video frame relay
+const browserClients = new Set<WebSocket>();
+
+const HANDSHAKE_TIMEOUT_MS = 5000;
+
 server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url!, `http://${req.headers.host}`);
 
@@ -114,7 +119,53 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 wss.on("connection", (ws: WebSocket) => {
-  handleConnection(ws, MISTRAL_API_KEY!);
+  // Wait for first message to determine if this is a sender (Android) or browser client.
+  // Android sends { role: "sender" } as first message.
+  // Browser clients send JSON messages (audio_data, send_text, etc.) as first message.
+  let identified = false;
+
+  const handshakeTimer = setTimeout(() => {
+    if (!identified) {
+      // No handshake received — assume browser client (backward compat)
+      identified = true;
+      browserClients.add(ws);
+      handleConnection(ws, MISTRAL_API_KEY!, browserClients);
+    }
+  }, HANDSHAKE_TIMEOUT_MS);
+
+  ws.once("message", (data: Buffer, isBinary: boolean) => {
+    if (identified) return;
+
+    // Binary first message — not a valid handshake, treat as browser
+    if (isBinary) {
+      identified = true;
+      clearTimeout(handshakeTimer);
+      browserClients.add(ws);
+      handleConnection(ws, MISTRAL_API_KEY!, browserClients);
+      return;
+    }
+
+    const raw = data.toString();
+    try {
+      const msg = JSON.parse(raw);
+      if (msg.role === "sender") {
+        // Android glasses sender
+        identified = true;
+        clearTimeout(handshakeTimer);
+        console.log("[server] Glasses sender connected");
+        handleSenderConnection(ws, browserClients);
+        return;
+      }
+    } catch {
+      // Not valid JSON — fall through to browser handling
+    }
+
+    // First message is a regular client message — this is a browser client
+    identified = true;
+    clearTimeout(handshakeTimer);
+    browserClients.add(ws);
+    handleConnection(ws, MISTRAL_API_KEY!, browserClients, raw);
+  });
 });
 
 server.listen(PORT, () => {

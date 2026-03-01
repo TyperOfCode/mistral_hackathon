@@ -48,7 +48,21 @@ body {
   z-index: 0;
 }
 
+/* ── Glasses Frame ─────────────────────────────────── */
+
+#glasses-frame {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  object-fit: contain;
+  z-index: 1;
+  background: #000;
+}
+
 /* ── HUD Layer ─────────────────────────────────────── */
+
 
 #hud {
   position: fixed;
@@ -405,3 +419,11 @@ body {
   0%, 100% { opacity: 0.4; }
   50%      { opacity: 0.85; }
 }
+
+/* ── Source Indicator ──────────────────────────────── */
+
+#source-indicator.source-glasses { color: #4ade80; border-color: rgba(74, 222, 128, 0.2); }
+#source-indicator.source-glasses .status-dot { background: #4ade80; box-shadow: 0 0 8px rgba(74, 222, 128, 0.4); }
+
+#source-indicator.source-webcam { color: var(--white-45); }
+#source-indicator.source-webcam .status-dot { background: var(--white-15); }
