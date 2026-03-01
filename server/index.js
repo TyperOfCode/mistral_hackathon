@@ -1,3 +1,8 @@
+// DEPRECATED: This standalone relay server is superseded by prototype/server.ts
+// which now handles both video frame relay and the voice/orchestrator/agent pipeline.
+// See prototype/lib/ws-handler.ts for the merged relay logic.
+// Kept as reference — will be removed in a future cleanup.
+
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 8080;
