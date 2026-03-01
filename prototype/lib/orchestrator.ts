@@ -515,28 +515,17 @@ ${task}
   /** Strip base64 image data from messages before adding to history to prevent payload bloat */
   private stripBase64FromMessage(msg: ModelMessage): ModelMessage {
     if (!msg || typeof msg !== "object") return msg;
-    // Handle user messages with content arrays containing image parts
-    if (msg.role === "user" && Array.isArray((msg as any).content)) {
-      const content = (msg as any).content as any[];
-      const hasImage = content.some((p: any) => p.type === "image");
-      if (hasImage) {
-        return {
-          ...msg,
-          content: content.map((p: any) =>
-            p.type === "image"
-              ? { type: "text", text: "[snapshot image — already analyzed]" }
-              : p
-          ),
-        } as any;
-      }
-    }
-    // For tool results with embedded base64 data, use string replacement
     const json = JSON.stringify(msg);
-    if (/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/.test(json)) {
-      const cleaned = json.replace(/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"data":"[image stripped]"');
-      try { return JSON.parse(cleaned); } catch { /* fall through */ }
+    // Replace long base64 data strings (>200 chars) with a placeholder
+    // Handles both "data":"<base64>" (tool results) and "image":"<base64>" (user messages)
+    const cleaned = json
+      .replace(/"data"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"data":"[image stripped from history]"')
+      .replace(/"image"\s*:\s*"[A-Za-z0-9+/=]{200,}"/g, '"image":"[image stripped from history]"');
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      return msg;
     }
-    return msg;
   }
 
   closeAll(): void {
